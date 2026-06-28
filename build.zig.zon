@@ -1,0 +1,10 @@
+.{
+    .name = .scipcli,
+    .version = "2.3.0",
+    .fingerprint = 0x862655b258fc0b50,
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}
