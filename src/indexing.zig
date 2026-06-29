@@ -442,10 +442,10 @@ pub fn index_project(allocator: std.mem.Allocator, io: std.Io, root: []const u8,
     }
     
     // Python or other languages
-    // Create .tmp directory using C interop
-    try cache.mkdir_p(allocator, ".tmp");
+    // Create tmp directory using C interop
+    try cache.mkdir_p(allocator, "tmp");
     
-    const index_scip = try std.fs.path.join(allocator, &.{ ".tmp", "index.scip" });
+    const index_scip = try std.fs.path.join(allocator, &.{ "tmp", "index.scip" });
     defer allocator.free(index_scip);
     
     if (lang == .python) {
@@ -493,7 +493,7 @@ fn index_typescript(allocator: std.mem.Allocator, io: std.Io, root: []const u8, 
         // TODO: Implement proper parallel execution with std.Thread.spawn if needed
         var completed: usize = 0;
         for (projects, 0..) |proj, idx| {
-            const work_dir = try std.fmt.allocPrint(allocator, ".tmp/part-{d}", .{idx + 1});
+            const work_dir = try std.fmt.allocPrint(allocator, "tmp/part-{d}", .{idx + 1});
             defer allocator.free(work_dir);
             
             const result = try index_one_ts_project(allocator, io, root, proj, work_dir, env);
@@ -520,7 +520,7 @@ fn index_typescript(allocator: std.mem.Allocator, io: std.Io, root: []const u8, 
                 std.debug.print("Indexing {d}/{d}: {s}\n", .{ idx + 1, total, label });
             }
             
-            const work_dir = try std.fmt.allocPrint(allocator, ".tmp/part-{d}", .{idx + 1});
+            const work_dir = try std.fmt.allocPrint(allocator, "tmp/part-{d}", .{idx + 1});
             defer allocator.free(work_dir);
             
             const result = try index_one_ts_project(allocator, io, root, proj, work_dir, env);

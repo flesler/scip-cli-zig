@@ -552,3 +552,38 @@
 - Additional time this session: ~2 hours
 - Total API issue time: ~13.5 hours
 - **Key insight**: The Zig 0.17.0-dev I/O restructuring around `std.Io` is pervasive. Every I/O operation requires threading an `Io` instance through the call chain. This is a fundamental architectural change from previous versions. Cross-comparison testing infrastructure is essential for verifying migration correctness.
+
+### 81. `std.process.Child.init` removed in 0.17.0-dev
+- **Time lost**: ~20 min
+- **Issue**: `std.process.Child.init(argv, allocator)` no longer exists. The `Child` struct is no longer constructed directly — it's returned by `std.process.spawn(io, .{...})` or `std.process.run(allocator, io, .{...})`.
+- **Resolution**: For the cross-comparison test harness, switched to shell-based execution via `c.system()` with stdout/stderr redirected to temp files. This avoids needing the `std.Io` instance in tests (which isn't available in `test` context).
+- **Lesson**: In test blocks, there's no `std.Io` instance available. For subprocess execution in tests, either use `c.system()` with shell redirects or find another way to obtain an `Io` instance.
+
+### 82. No `std.Io` instance available in test context
+- **Time lost**: ~15 min
+- **Issue**: `std.Io.default()` doesn't exist. Tests don't receive a `std.process.Init` struct, so there's no `init.io` available. The `std.process.run()` and `std.process.spawn()` APIs require an `Io` parameter.
+- **Resolution**: Bypassed `std.process` entirely for test subprocess execution. Used `c.system()` with shell command strings, redirecting stdout/stderr to temp files, then reading them back with `c.fopen`/`c.fread`.
+- **Lesson**: Zig 0.17's `std.Io` dependency injection means tests can't easily use std process APIs. Shell-out via C is the pragmatic workaround for integration tests.
+
+### 83. `std.fs.accessAbsolute` removed — need `c.access`
+- **Time lost**: ~5 min
+- **Issue**: `std.fs.accessAbsolute(path, .{})` doesn't exist in 0.17.0-dev.
+- **Resolution**: Use `c.access(path_z.ptr, c.F_OK)` with a null-terminated C string.
+- **Lesson**: File existence checks always require C interop now. Pattern: `c_path_z(allocator, path)` → `c.access(ptr, c.F_OK)`.
+
+### 84. Shell redirect paths must be absolute when using `cd` in `c.system()`
+- **Time lost**: ~10 min
+- **Issue**: Cross-test `run()` method built a shell command like `cd {fixture} && {binary} {args} > {stdout_file} 2> {stderr_file}`. The stdout/stderr paths were relative (`.tmp/cross-test/stdout-1`), but after `cd` the shell couldn't find the directory.
+- **Resolution**: Resolve cwd to absolute path using `c.getcwd()`, then join with relative temp file paths to get absolute redirect targets.
+- **Lesson**: When composing shell commands with `cd`, all file paths in redirects must be absolute. Relative paths are resolved after the `cd` changes the working directory.
+
+### 85. Memory leaks in test harness — `allocPrint` inside `path.join`
+- **Time lost**: ~10 min
+- **Issue**: `std.fs.path.join(allocator, &.{ cwd, try std.fmt.allocPrint(allocator, "...", .{...}) })` leaks the `allocPrint` result because it's passed inline to `join` which duplicates it.
+- **Resolution**: Extract the `allocPrint` to a separate variable with `defer` cleanup, then pass to `join`.
+- **Lesson**: Inline `try allocPrint(...)` inside `join` is a leak trap. The `join` function duplicates its inputs, so the intermediate allocation is orphaned.
+
+## Time Tracking (Session 6)
+- Additional time this session: ~1 hour
+- Total API issue time: ~14.5 hours
+- **Pattern**: Test infrastructure is disproportionately affected by Zig 0.17's `std.Io` dependency injection. The old pattern of "just spawn a subprocess in tests" requires C interop workarounds. Memory leak detection in tests (SafeAllocator) is excellent but requires careful ownership tracking for every intermediate allocation.
