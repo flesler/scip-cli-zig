@@ -86,17 +86,17 @@ pub fn infer_kind(symbol: []const u8) SymbolKind {
 }
 
 pub fn symbol_like_patterns(allocator: std.mem.Allocator, leaf: []const u8) ![][]const u8 {
-    var patterns = std.ArrayList([]const u8).init(allocator);
-    errdefer patterns.deinit();
+    var patterns: std.ArrayList([]const u8) = .empty;
+    errdefer patterns.deinit(allocator);
 
-    try patterns.append(try std.fmt.allocPrint(allocator, "%/{s}().", .{leaf}));
-    try patterns.append(try std.fmt.allocPrint(allocator, "%/{s}#", .{leaf}));
-    try patterns.append(try std.fmt.allocPrint(allocator, "%/{s}.", .{leaf}));
-    try patterns.append(try std.fmt.allocPrint(allocator, "%#{s}().", .{leaf}));
-    try patterns.append(try std.fmt.allocPrint(allocator, "%#{s}.", .{leaf}));
-    try patterns.append(try std.fmt.allocPrint(allocator, "%typeLiteral%:{s}.", .{leaf}));
+    try patterns.append(allocator, try std.fmt.allocPrint(allocator, "%/{s}().", .{leaf}));
+    try patterns.append(allocator, try std.fmt.allocPrint(allocator, "%/{s}#", .{leaf}));
+    try patterns.append(allocator, try std.fmt.allocPrint(allocator, "%/{s}.", .{leaf}));
+    try patterns.append(allocator, try std.fmt.allocPrint(allocator, "%#{s}().", .{leaf}));
+    try patterns.append(allocator, try std.fmt.allocPrint(allocator, "%#{s}.", .{leaf}));
+    try patterns.append(allocator, try std.fmt.allocPrint(allocator, "%typeLiteral%:{s}.", .{leaf}));
 
-    return patterns.toOwnedSlice();
+    return patterns.toOwnedSlice(allocator);
 }
 
 pub fn parse_qualified_name(name: []const u8, allocator: std.mem.Allocator) !struct { qualifier_parts: [][]const u8, leaf: []const u8 } {
@@ -104,16 +104,16 @@ pub fn parse_qualified_name(name: []const u8, allocator: std.mem.Allocator) !str
         return .{ .qualifier_parts = &.{}, .leaf = name };
     }
 
-    var parts = std.ArrayList([]const u8).init(allocator);
-    errdefer parts.deinit();
+    var parts: std.ArrayList([]const u8) = .empty;
+    defer parts.deinit(allocator);
 
-    var it = std.mem.split(u8, name, ".");
+    var it = std.mem.splitScalar(u8, name, '.');
     while (it.next()) |part| {
-        try parts.append(part);
+        try parts.append(allocator, part);
     }
 
     const leaf = parts.items[parts.items.len - 1];
-    const qualifier_parts = try allocator.duplicate([]const u8, parts.items[0 .. parts.items.len - 1]);
+    const qualifier_parts = try allocator.dupe([]const u8, parts.items[0 .. parts.items.len - 1]);
 
     return .{ .qualifier_parts = qualifier_parts, .leaf = leaf };
 }
@@ -128,11 +128,11 @@ pub fn symbol_matches_qualifier(symbol: []const u8, qualifier_parts: [][]const u
     const last_slash = std.mem.lastIndexOf(u8, symbol, "/") orelse return false;
     const tail = symbol[last_slash + 1 ..];
 
-    var joined = std.ArrayList(u8).init(std.heap.page_allocator);
-    defer joined.deinit();
+    var joined: std.ArrayList(u8) = .empty;
+    defer joined.deinit(std.heap.page_allocator);
     for (qualifier_parts, 0..) |part, i| {
-        if (i > 0) joined.append('#') catch {};
-        joined.appendSlice(part) catch {};
+        if (i > 0) joined.append(std.heap.page_allocator, '#') catch {};
+        joined.appendSlice(std.heap.page_allocator, part) catch {};
     }
 
     const search = std.fmt.allocPrint(std.heap.page_allocator, "{s}#{s}", .{ joined.items, leaf }) catch return false;
@@ -196,8 +196,8 @@ fn simple_regex_match(haystack: []const u8, pattern: []const u8) bool {
 }
 
 pub fn extract_leaf_name(symbol: []const u8) []const u8 {
-    const last_slash = std.mem.lastIndexOf(u8, symbol, "/") orelse symbol;
-    var leaf = if (std.mem.lastIndexOf(u8, symbol, "/")) |_| last_slash + 1 else symbol;
+    const idx = std.mem.lastIndexOf(u8, symbol, "/");
+    var leaf = if (idx) |i| symbol[i + 1 ..] else symbol;
 
     if (std.mem.endsWith(u8, leaf, ".")) leaf = leaf[0 .. leaf.len - 1];
     if (std.mem.endsWith(u8, leaf, "#")) leaf = leaf[0 .. leaf.len - 1];
@@ -225,17 +225,17 @@ pub fn extract_file_path_from_symbol(symbol: []const u8) ?[]const u8 {
         const filename = symbol[start..end];
 
         const before = symbol[0..backtick_pos];
-        var parts = std.mem.split(u8, before, " ");
+        var parts = std.mem.splitScalar(u8, before, ' ');
         var count: usize = 0;
         while (parts.next()) |_| : (count += 1) {}
 
         if (count >= 5) {
-            parts = std.mem.split(u8, before, " ");
-            var dir_parts = std.ArrayList([]const u8).init(std.heap.page_allocator);
-            defer dir_parts.deinit();
+            parts = std.mem.splitScalar(u8, before, ' ');
+            var dir_parts: std.ArrayList([]const u8) = .empty;
+            defer dir_parts.deinit(std.heap.page_allocator);
             var i: usize = 0;
             while (parts.next()) |part| : (i += 1) {
-                if (i >= 4) dir_parts.append(part) catch {};
+                if (i >= 4) dir_parts.append(std.heap.page_allocator, part) catch {};
             }
             const dir_path = std.mem.join(std.heap.page_allocator, " ", dir_parts.items) catch return null;
             return std.fmt.allocPrint(std.heap.page_allocator, "{s}{s}", .{ dir_path, filename }) catch null;

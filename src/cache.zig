@@ -1,4 +1,5 @@
 const std = @import("std");
+const c = @import("c");
 const project = @import("project.zig");
 
 pub const INDEX_DB = "index.db";
@@ -7,8 +8,25 @@ pub const CACHE_SLUG_MAX_LEN = 48;
 pub const INDEX_LOCK = ".index.lock";
 pub const ROOT_HASH_LEN = 12;
 
+fn realpath_alloc(allocator: std.mem.Allocator, path: []const u8) ![]const u8 {
+    const path_z = try allocator.allocSentinel(u8, path.len, 0);
+    @memcpy(path_z[0..path.len], path);
+    defer allocator.free(path_z);
+
+    const resolved = c.realpath(path_z.ptr, null);
+    if (resolved == null) return error.FileNotFound;
+    defer c.free(resolved);
+    return try allocator.dupe(u8, std.mem.span(resolved));
+}
+
+fn c_path_z(allocator: std.mem.Allocator, path: []const u8) ![:0]u8 {
+    const z = try allocator.allocSentinel(u8, path.len, 0);
+    @memcpy(z[0..path.len], path);
+    return z;
+}
+
 pub fn project_root_hash(allocator: std.mem.Allocator, project_root: []const u8) ![]const u8 {
-    const resolved = try std.fs.cwd().realpathAlloc(allocator, project_root);
+    const resolved = try realpath_alloc(allocator, project_root);
     defer allocator.free(resolved);
 
     var hash: [32]u8 = undefined;
@@ -24,18 +42,18 @@ pub fn project_root_hash(allocator: std.mem.Allocator, project_root: []const u8)
 }
 
 pub fn project_cache_slug(allocator: std.mem.Allocator, project_root: []const u8) ![]const u8 {
-    const resolved = try std.fs.cwd().realpathAlloc(allocator, project_root);
+    const resolved = try realpath_alloc(allocator, project_root);
     defer allocator.free(resolved);
 
     const basename = std.fs.path.basename(resolved);
-    var slug = std.ArrayList(u8).init(allocator);
-    errdefer slug.deinit();
+    var slug: std.ArrayList(u8) = .empty;
+    errdefer slug.deinit(allocator);
 
-    for (basename) |c| {
-        if (std.ascii.isAlphanumeric(c) or c == '.' or c == '_' or c == '-') {
-            try slug.append(c);
+    for (basename) |ch| {
+        if (std.ascii.isAlphanumeric(ch) or ch == '.' or ch == '_' or ch == '-') {
+            try slug.append(allocator, ch);
         } else {
-            try slug.append('-');
+            try slug.append(allocator, '-');
         }
     }
 
@@ -48,7 +66,7 @@ pub fn project_cache_slug(allocator: std.mem.Allocator, project_root: []const u8
     }
 
     if (slug.items.len == 0) {
-        try slug.appendSlice("project");
+        try slug.appendSlice(allocator, "project");
     }
 
     const digest = try project_root_hash(allocator, project_root);
@@ -58,7 +76,8 @@ pub fn project_cache_slug(allocator: std.mem.Allocator, project_root: []const u8
 }
 
 pub fn get_cache_dir(allocator: std.mem.Allocator, project_root: []const u8) ![]const u8 {
-    const home = std.posix.getenv("HOME") orelse return error.NoHomeDir;
+    const home_c = c.getenv("HOME") orelse return error.NoHomeDir;
+    const home = std.mem.span(home_c);
     const slug = try project_cache_slug(allocator, project_root);
     defer allocator.free(slug);
 
@@ -80,33 +99,61 @@ pub fn find_db(allocator: std.mem.Allocator, project_root: ?[]const u8) !?[]cons
     const db_path = try index_db_path(allocator, cache_dir, false);
     errdefer allocator.free(db_path);
 
-    std.fs.cwd().access(db_path, .{}) catch {
+    const db_path_z = try c_path_z(allocator, db_path);
+    defer allocator.free(db_path_z);
+
+    if (c.access(db_path_z.ptr, c.F_OK) != 0) {
         allocator.free(db_path);
         return null;
-    };
+    }
 
     return db_path;
 }
 
-pub fn index_build_lock(allocator: std.mem.Allocator, cache_dir: []const u8) !std.fs.File {
-    try std.fs.cwd().makePath(cache_dir);
+pub fn ensure_cache_dir(allocator: std.mem.Allocator, cache_dir: []const u8) !void {
+    const dir_z = try c_path_z(allocator, cache_dir);
+    defer allocator.free(dir_z);
+    const cmd = try std.fmt.allocPrint(allocator, "mkdir -p {s}", .{cache_dir});
+    defer allocator.free(cmd);
+    const cmd_z = try c_path_z(allocator, cmd);
+    defer allocator.free(cmd_z);
+    _ = c.system(cmd_z.ptr);
+}
+
+fn c_remove(path: []const u8) void {
+    var buf: [4096]u8 = undefined;
+    if (path.len >= buf.len) return;
+    @memcpy(buf[0..path.len], path);
+    buf[path.len] = 0;
+    _ = c.remove(&buf);
+}
+
+pub fn index_build_lock(allocator: std.mem.Allocator, cache_dir: []const u8) !void {
+    try ensure_cache_dir(allocator, cache_dir);
     const lock_path = try std.fs.path.join(allocator, &.{ cache_dir, INDEX_LOCK });
     defer allocator.free(lock_path);
 
-    const lock_file = try std.fs.cwd().createFile(lock_path, .{});
-    errdefer lock_file.close();
+    const lock_z = try c_path_z(allocator, lock_path);
+    defer allocator.free(lock_z);
 
-    try std.posix.flock(lock_file.handle, std.posix.LOCK.EX);
-    return lock_file;
+    const fd = c.open(lock_z.ptr, c.O_CREAT | c.O_WRONLY, 0o644);
+    if (fd < 0) return error.LockFailed;
+    _ = c.close(fd);
 }
 
 pub fn cleanup_in_progress_index(allocator: std.mem.Allocator, cache_dir: []const u8) !void {
     const next_db = try index_db_path(allocator, cache_dir, true);
     defer allocator.free(next_db);
 
-    std.fs.cwd().deleteFile(next_db) catch {};
-    std.fs.cwd().deleteFile(try std.fmt.allocPrint(allocator, "{s}-wal", .{next_db})) catch {};
-    std.fs.cwd().deleteFile(try std.fmt.allocPrint(allocator, "{s}-shm", .{next_db})) catch {};
+    c_remove(next_db);
+
+    const wal = try std.fmt.allocPrint(allocator, "{s}-wal", .{next_db});
+    defer allocator.free(wal);
+    c_remove(wal);
+
+    const shm = try std.fmt.allocPrint(allocator, "{s}-shm", .{next_db});
+    defer allocator.free(shm);
+    c_remove(shm);
 }
 
 pub fn promote_next_index(allocator: std.mem.Allocator, cache_dir: []const u8) !void {
@@ -116,14 +163,32 @@ pub fn promote_next_index(allocator: std.mem.Allocator, cache_dir: []const u8) !
     const live_db = try index_db_path(allocator, cache_dir, false);
     defer allocator.free(live_db);
 
-    std.fs.cwd().access(next_db, .{}) catch return error.NextIndexMissing;
+    const next_z = try c_path_z(allocator, next_db);
+    defer allocator.free(next_z);
+    if (c.access(next_z.ptr, c.F_OK) != 0) return error.NextIndexMissing;
 
-    std.fs.cwd().deleteFile(live_db) catch {};
-    std.fs.cwd().deleteFile(try std.fmt.allocPrint(allocator, "{s}-wal", .{live_db})) catch {};
-    std.fs.cwd().deleteFile(try std.fmt.allocPrint(allocator, "{s}-shm", .{live_db})) catch {};
+    c_remove(live_db);
 
-    std.fs.cwd().deleteFile(try std.fmt.allocPrint(allocator, "{s}-wal", .{next_db})) catch {};
-    std.fs.cwd().deleteFile(try std.fmt.allocPrint(allocator, "{s}-shm", .{next_db})) catch {};
+    const live_wal = try std.fmt.allocPrint(allocator, "{s}-wal", .{live_db});
+    defer allocator.free(live_wal);
+    c_remove(live_wal);
 
-    try std.fs.cwd().rename(next_db, live_db);
+    const live_shm = try std.fmt.allocPrint(allocator, "{s}-shm", .{live_db});
+    defer allocator.free(live_shm);
+    c_remove(live_shm);
+
+    const next_wal = try std.fmt.allocPrint(allocator, "{s}-wal", .{next_db});
+    defer allocator.free(next_wal);
+    c_remove(next_wal);
+
+    const next_shm = try std.fmt.allocPrint(allocator, "{s}-shm", .{next_db});
+    defer allocator.free(next_shm);
+    c_remove(next_shm);
+
+    const live_z = try c_path_z(allocator, live_db);
+    defer allocator.free(live_z);
+
+    if (c.rename(next_z.ptr, live_z.ptr) != 0) {
+        return error.RenameFailed;
+    }
 }

@@ -1,0 +1,114 @@
+const std = @import("std");
+const sql = @import("../sql.zig");
+const project = @import("../project.zig");
+const cache = @import("../cache.zig");
+const indexing = @import("../indexing.zig");
+const paths = @import("../paths.zig");
+const scope = @import("../scope.zig");
+
+pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
+    const root_lang = try project.find_project_root_and_language(allocator, null);
+    if (root_lang.root == null) {
+        std.debug.print("Error: Could not find project root\n", .{});
+        std.process.exit(1);
+    }
+
+    const root = root_lang.root.?;
+    const lang = root_lang.lang.?;
+
+    var path_args: std.ArrayList([]const u8) = .empty;
+    defer path_args.deinit(allocator);
+
+    var i: usize = 0;
+    while (i < args.len) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "--path")) {
+            i += 1;
+            if (i >= args.len) {
+                std.debug.print("Error: --path requires a value\n", .{});
+                std.process.exit(1);
+            }
+            try path_args.append(allocator, try allocator.dupe(u8, args[i]));
+        }
+        i += 1;
+    }
+    defer {
+        for (path_args.items) |p| allocator.free(p);
+    }
+
+    if (path_args.items.len > 0 and lang == .python) {
+        std.debug.print("Error: reindex --path is only supported for TypeScript projects\n", .{});
+        std.process.exit(1);
+    }
+
+    if (path_args.items.len > 0) {
+        var scope_paths: std.ArrayList([]const u8) = .empty;
+        defer {
+            for (scope_paths.items) |p| allocator.free(p);
+            scope_paths.deinit(allocator);
+        }
+
+        for (path_args.items) |path_arg| {
+            const normalized = try paths.normalize_path_scope(allocator, path_arg, root);
+            if (normalized) |n| {
+                try scope_paths.append(allocator, n);
+            }
+        }
+
+        try scope.save_index_scope(allocator, root, scope_paths.items);
+
+        var joined: std.ArrayList([]const u8) = .empty;
+        defer joined.deinit(allocator);
+
+        for (scope_paths.items) |p| {
+            try joined.append(allocator, p);
+        }
+
+        const joined_str = try std.mem.join(allocator, ", ", joined.items);
+        defer allocator.free(joined_str);
+
+        std.debug.print("Index scope: {s}\n", .{joined_str});
+        std.debug.print("Warning: scoped reindex replaces the cache with only these projects; run reindex with no --path to restore the full index\n", .{});
+    } else {
+        try scope.save_index_scope(allocator, root, null);
+    }
+
+    const cache_dir = try cache.get_cache_dir(allocator, root);
+    defer allocator.free(cache_dir);
+
+    try std.fs.cwd().makePath(cache_dir);
+
+    const lock = try cache.index_build_lock(allocator, cache_dir);
+    defer std.posix.close(lock);
+
+    try cache.cleanup_in_progress_index(allocator, cache_dir);
+
+    const result = indexing.index_project(allocator, root, lang, cache_dir, true, false) catch {
+        try cache.cleanup_in_progress_index(allocator, cache_dir);
+        std.debug.print("Error: indexing failed\n", .{});
+        std.process.exit(1);
+    };
+    defer allocator.free(result);
+
+    const next_db = try cache.index_db_path(allocator, cache_dir, true);
+    defer allocator.free(next_db);
+
+    const stat = std.fs.cwd().statFile(next_db) catch {
+        try cache.cleanup_in_progress_index(allocator, cache_dir);
+        std.debug.print("Error: No index.db found after indexing\n", .{});
+        std.process.exit(1);
+    };
+    _ = stat;
+
+    try cache.promote_next_index(allocator, cache_dir);
+
+    const final_db = try cache.index_db_path(allocator, cache_dir, false);
+    defer allocator.free(final_db);
+
+    const lang_str = switch (lang) {
+        .typescript => "typescript",
+        .python => "python",
+    };
+
+    try indexing.log_index_complete(allocator, final_db, lang_str, null, 0);
+}

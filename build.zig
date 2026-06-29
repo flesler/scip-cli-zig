@@ -4,6 +4,13 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
+    // Create C translation module for all C headers
+    const c_module = b.addTranslateC(.{
+        .root_source_file = b.path("third_party/scip_cli_c.h"),
+        .target = target,
+        .optimize = optimize,
+    }).createModule();
+
     // Create module for exe
     const exe_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -14,8 +21,8 @@ pub fn build(b: *std.Build) void {
         .file = b.path("third_party/sqlite3.c"),
         .flags = &.{ "-DSQLITE_THREADSAFE=1", "-DSQLITE_DQS=0" },
     });
-    exe_mod.linkSystemLibrary("m", .{});
     exe_mod.link_libc = true;
+    exe_mod.addImport("c", c_module);
 
     const exe = b.addExecutable(.{
         .name = "scip-cli",
@@ -41,6 +48,7 @@ pub fn build(b: *std.Build) void {
     });
     test_mod.linkSystemLibrary("m", .{});
     test_mod.link_libc = true;
+    test_mod.addImport("c", c_module);
 
     const unit_tests = b.addTest(.{
         .root_module = test_mod,

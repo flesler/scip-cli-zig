@@ -42,10 +42,12 @@ Thumbs.db
 
 # Pytest
 .pytest_cache/
+.zig-cache/
 
 # Project specific
 TODO.md
 dogfood.md
+problems.md
 
 # Local-only dev scripts (repo-specific smoke harnesses)
 scripts/deep-smoke.sh
