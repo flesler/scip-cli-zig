@@ -6,7 +6,7 @@ const output = @import("../output.zig");
 const paths = @import("../paths.zig");
 const symbols = @import("../symbols.zig");
 
-pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
+pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
     var path_arg: ?[]const u8 = null;
     var limit: usize = 10;
     var names_only = false;
@@ -56,7 +56,7 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
     }
 
     // Setup session
-    var sess = try session.setup(allocator);
+    var sess = try session.setup(allocator, io);
     defer sess.deinit(allocator);
 
     // Resolve path scope
@@ -101,6 +101,11 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
                 .kind = kind_str,
                 .name = name,
             });
+            
+            // Free the DefLocation's relative_path
+            if (loc) |l| {
+                allocator.free(l.relative_path);
+            }
         }
     }
 
@@ -133,24 +138,24 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
             }
         }.lessThan);
 
-        for (sorted_paths.items) |path| {
-            std.debug.print("{s}\n", .{path});
-        }
-        return;
+    for (sorted_paths.items) |path| {
+        output.print("{s}\n", .{path});
+    }
+    return;
     }
 
     if (names_only) {
         for (all_results.items) |r| {
-            std.debug.print("{s}\n", .{r.name});
+            output.print("{s}\n", .{r.name});
         }
         return;
     }
 
     for (all_results.items) |r| {
         if (r.line) |line| {
-            std.debug.print("{s}:{d} {s} {s}\n", .{r.file_path, line + 1, r.kind, r.name});
+            output.print("{s}:{d} {s} {s}\n", .{r.file_path, line + 1, r.kind, r.name});
         } else {
-            std.debug.print("{s}:? {s} {s}\n", .{r.file_path, r.kind, r.name});
+            output.print("{s}:? {s} {s}\n", .{r.file_path, r.kind, r.name});
         }
     }
 }

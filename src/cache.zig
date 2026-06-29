@@ -8,7 +8,7 @@ pub const CACHE_SLUG_MAX_LEN = 48;
 pub const INDEX_LOCK = ".index.lock";
 pub const ROOT_HASH_LEN = 12;
 
-fn realpath_alloc(allocator: std.mem.Allocator, path: []const u8) ![]const u8 {
+pub fn realpath_alloc(allocator: std.mem.Allocator, path: []const u8) ![]const u8 {
     const path_z = try allocator.allocSentinel(u8, path.len, 0);
     @memcpy(path_z[0..path.len], path);
     defer allocator.free(path_z);
@@ -23,6 +23,14 @@ fn c_path_z(allocator: std.mem.Allocator, path: []const u8) ![:0]u8 {
     const z = try allocator.allocSentinel(u8, path.len, 0);
     @memcpy(z[0..path.len], path);
     return z;
+}
+
+pub fn mkdir_p(allocator: std.mem.Allocator, path: []const u8) !void {
+    const cmd = try std.fmt.allocPrint(allocator, "mkdir -p {s}", .{path});
+    defer allocator.free(cmd);
+    const cmd_z = try c_path_z(allocator, cmd);
+    defer allocator.free(cmd_z);
+    _ = c.system(cmd_z.ptr);
 }
 
 pub fn project_root_hash(allocator: std.mem.Allocator, project_root: []const u8) ![]const u8 {
@@ -47,7 +55,7 @@ pub fn project_cache_slug(allocator: std.mem.Allocator, project_root: []const u8
 
     const basename = std.fs.path.basename(resolved);
     var slug: std.ArrayList(u8) = .empty;
-    errdefer slug.deinit(allocator);
+    defer slug.deinit(allocator);
 
     for (basename) |ch| {
         if (std.ascii.isAlphanumeric(ch) or ch == '.' or ch == '_' or ch == '-') {
@@ -128,6 +136,10 @@ fn c_remove(path: []const u8) void {
     _ = c.remove(&buf);
 }
 
+pub fn remove_file(path: []const u8) void {
+    c_remove(path);
+}
+
 pub fn index_build_lock(allocator: std.mem.Allocator, cache_dir: []const u8) !void {
     try ensure_cache_dir(allocator, cache_dir);
     const lock_path = try std.fs.path.join(allocator, &.{ cache_dir, INDEX_LOCK });
@@ -136,7 +148,7 @@ pub fn index_build_lock(allocator: std.mem.Allocator, cache_dir: []const u8) !vo
     const lock_z = try c_path_z(allocator, lock_path);
     defer allocator.free(lock_z);
 
-    const fd = c.open(lock_z.ptr, c.O_CREAT | c.O_WRONLY, 0o644);
+    const fd = c.open(lock_z.ptr, c.O_CREAT | c.O_WRONLY, @as(c_uint, 0o644));
     if (fd < 0) return error.LockFailed;
     _ = c.close(fd);
 }
@@ -154,6 +166,26 @@ pub fn cleanup_in_progress_index(allocator: std.mem.Allocator, cache_dir: []cons
     const shm = try std.fmt.allocPrint(allocator, "{s}-shm", .{next_db});
     defer allocator.free(shm);
     c_remove(shm);
+}
+
+pub fn copy_file(allocator: std.mem.Allocator, src: []const u8, dst: []const u8) !void {
+    const src_z = try c_path_z(allocator, src);
+    defer allocator.free(src_z);
+    const dst_z = try c_path_z(allocator, dst);
+    defer allocator.free(dst_z);
+
+    const src_file = c.fopen(src_z.ptr, "rb") orelse return error.FileNotFound;
+    defer _ = c.fclose(src_file);
+
+    const dst_file = c.fopen(dst_z.ptr, "wb") orelse return error.FileOpenFailed;
+    defer _ = c.fclose(dst_file);
+
+    var buf: [8192]u8 = undefined;
+    while (true) {
+        const n = c.fread(&buf, 1, buf.len, src_file);
+        if (n == 0) break;
+        _ = c.fwrite(&buf, 1, n, dst_file);
+    }
 }
 
 pub fn promote_next_index(allocator: std.mem.Allocator, cache_dir: []const u8) !void {

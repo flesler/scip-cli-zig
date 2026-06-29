@@ -47,8 +47,9 @@ fn read_file_content(allocator: std.mem.Allocator, path: []const u8) !?[]const u
     return content;
 }
 
-fn write_file_content(path: []const u8, content: []const u8) !void {
-    const path_z: [:0]u8 = @ptrCast(path);
+fn write_file_content(allocator: std.mem.Allocator, path: []const u8, content: []const u8) !void {
+    const path_z = try c_path_z(allocator, path);
+    defer allocator.free(path_z);
     const file = c.fopen(path_z.ptr, "wb") orelse return error.FileWriteFailed;
     defer _ = c.fclose(file);
 
@@ -76,7 +77,7 @@ pub fn load_index_scope(allocator: std.mem.Allocator, project_root: []const u8) 
     const path = try scope_path(allocator, project_root);
     defer allocator.free(path);
 
-    const content = read_file_content(allocator, path) orelse return null;
+    const content = (try read_file_content(allocator, path)) orelse return null;
     defer allocator.free(content);
 
     var parsed = std.json.parseFromSlice(std.json.Value, allocator, content, .{}) catch return null;
@@ -134,13 +135,17 @@ pub fn save_index_scope(allocator: std.mem.Allocator, project_root: []const u8, 
     var json_obj = std.json.Value{ .object = .empty };
     try json_obj.object.put(allocator, "paths", .{ .array = json_array });
 
+    // Use Stringify.valueAlloc to serialize JSON to string
+    const json_str = try std.json.Stringify.valueAlloc(allocator, json_obj, .{ .whitespace = .indent_2 });
+    defer allocator.free(json_str);
+
+    // Add newline
     var buffer: std.ArrayList(u8) = .empty;
     defer buffer.deinit(allocator);
-
-    try std.json.stringify(json_obj, .{ .whitespace = .indent_2 }, buffer.writer(allocator));
+    try buffer.appendSlice(allocator, json_str);
     try buffer.append(allocator, '\n');
 
-    try write_file_content(path, buffer.items);
+    try write_file_content(allocator, path, buffer.items);
 }
 
 pub fn project_in_scope(project: []const u8, scope_paths: []const []const u8) bool {
@@ -153,7 +158,7 @@ pub fn project_in_scope(project: []const u8, scope_paths: []const []const u8) bo
     return false;
 }
 
-pub fn projects_matching_scope(allocator: std.mem.Allocator, projects: []const []const u8, scope_paths: []const []const u8) ![]const []const u8 {
+pub fn projects_matching_scope(allocator: std.mem.Allocator, projects: []const []const u8, scope_paths: []const []const u8) ![][]const u8 {
     var result: std.ArrayList([]const u8) = .empty;
     errdefer {
         for (result.items) |p| allocator.free(p);

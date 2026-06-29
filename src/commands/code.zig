@@ -6,13 +6,13 @@ const output = @import("../output.zig");
 const paths = @import("../paths.zig");
 const source = @import("../source.zig");
 
-pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
+pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
     if (args.len == 0) {
         std.debug.print("Error: code requires at least one symbol name\n", .{});
         std.process.exit(1);
     }
 
-    var sess = try session.setup(allocator);
+    var sess = try session.setup(allocator, io);
     defer sess.deinit(allocator);
 
     var path_scope: ?[]const u8 = null;
@@ -135,6 +135,7 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
             }
 
             const location = loc.?;
+            defer allocator.free(location.relative_path);
             const def_body_lines = if (location.end_line != null and location.start_line != null) location.end_line.? - location.start_line.? + 1 else 0;
             const label = try output.symbol_output_label(allocator, group.query_name, sym.symbol, group.symbols.len);
             defer allocator.free(label);
@@ -148,7 +149,7 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
                 if (lines == null) {
                     const line_range = try output.format_line_range(allocator, start_usize, end_usize, ":");
                     defer allocator.free(line_range);
-                    std.debug.print("{s}:{s} [file not found]\n", .{ location.relative_path, line_range });
+                    output.print("{s}:{s} [file not found]\n", .{ location.relative_path, line_range });
                     printed += 1;
                     continue;
                 }
@@ -164,9 +165,9 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
 
                 if (line_numbers) {
                     const start_line = if (start_usize) |sl| sl + 1 else 0;
-                    std.debug.print("{s}:{s} {d}|{s}\n", .{ location.relative_path, line_range, start_line, first_line });
+                    output.print("{s}:{s} {d}|{s}\n", .{ location.relative_path, line_range, start_line, first_line });
                 } else {
-                    std.debug.print("{s}:{s} {s}\n", .{ location.relative_path, line_range, first_line });
+                    output.print("{s}:{s} {s}\n", .{ location.relative_path, line_range, first_line });
                 }
                 printed += 1;
                 continue;
@@ -175,11 +176,15 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
             const start_usize: ?usize = if (location.start_line) |sl| @intCast(sl) else null;
             const end_usize: ?usize = if (location.end_line) |el| @intCast(el) else null;
             const lines = try source.read_source_lines(allocator, sess.project_root, location.relative_path, start_usize, end_usize);
+            defer if (lines) |l| {
+                for (l) |line| allocator.free(line);
+                allocator.free(l);
+            };
             if (lines != null and offset >= lines.?.len) {
                 std.debug.print("Warning: offset {d} is beyond definition\n", .{offset});
                 const line_range = try output.format_line_range(allocator, start_usize, end_usize, ":");
                 defer allocator.free(line_range);
-                std.debug.print("{s}:{s}\n", .{ location.relative_path, line_range });
+                output.print("{s}:{s}\n", .{ location.relative_path, line_range });
                 printed += 1;
                 continue;
             }
@@ -190,8 +195,8 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
             const line_range = try output.format_line_range(allocator, start_usize, end_usize, ":");
             defer allocator.free(line_range);
 
-            std.debug.print("{s}:{s}\n", .{ location.relative_path, line_range });
-            std.debug.print("{s}\n", .{result.body});
+            output.print("{s}:{s}\n", .{ location.relative_path, line_range });
+            output.print("{s}\n", .{result.body});
 
             if (result.truncated) {
                 const lines_shown = if (result.end_line >= result.start_line) result.end_line - result.start_line + 1 else 0;

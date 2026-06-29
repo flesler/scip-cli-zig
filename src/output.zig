@@ -5,6 +5,11 @@ const symbols = @import("symbols.zig");
 pub const DEFAULT_MAX_DEF_LINES: usize = 80;
 pub const DEFAULT_MAX_DEF_CHARS: usize = 32_000;
 
+pub fn print(comptime fmt: []const u8, args: anytype) void {
+    const stdout = std.io.getStdOut().writer();
+    stdout.print(fmt, args) catch {};
+}
+
 pub fn ambiguous_label(allocator: std.mem.Allocator, sym_str: []const u8) ![]const u8 {
     if (std.mem.startsWith(u8, sym_str, "scip-")) {
         const leaf = symbols.extract_leaf_name(sym_str);
@@ -27,7 +32,7 @@ pub fn symbol_output_label(allocator: std.mem.Allocator, query_name: []const u8,
 
 pub fn maybe_print_symbol_header(label: []const u8, show_header: bool) void {
     if (show_header) {
-        std.debug.print("{s}\n", .{label});
+        print("{s}\n", .{label});
     }
 }
 
@@ -117,8 +122,11 @@ pub fn format_def_body(allocator: std.mem.Allocator, lines: ?[]const []const u8,
     var body: std.ArrayList(u8) = .empty;
     defer body.deinit(allocator);
     
-    for (selected.items) |line| {
+    for (selected.items, 0..) |line, idx| {
         try body.appendSlice(allocator, line);
+        if (idx < selected.items.len - 1) {
+            try body.appendSlice(allocator, "\n");
+        }
     }
 
     if (mc > 0 and body.items.len > mc) {
@@ -158,5 +166,5 @@ pub fn print_def_truncation_notice(query_name: []const u8, body_offset: usize, l
     if (next_offset >= def_body_lines) return;
     
     const at_line = body_offset + lines_shown;
-    std.debug.print("Warning: truncated at line {d}/{d} of definition. Continue: code --offset {d} {s}\n", .{ at_line, def_body_lines, next_offset, query_name });
+    print("Warning: truncated at line {d}/{d} of definition. Continue: code --offset {d} {s}\n", .{ at_line, def_body_lines, next_offset, query_name });
 }

@@ -6,7 +6,7 @@ const output = @import("../output.zig");
 const paths = @import("../paths.zig");
 const symbols = @import("../symbols.zig");
 
-pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
+pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
     var path_arg: ?[]const u8 = null;
     var limit: usize = 10;
     var file_arg: ?[]const u8 = null;
@@ -46,7 +46,7 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
     }
 
     // Setup session
-    var sess = try session.setup(allocator);
+    var sess = try session.setup(allocator, io);
     defer sess.deinit(allocator);
 
     // Resolve path scope
@@ -122,6 +122,6 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const trimmed = if (filtered_importers.items.len > limit) filtered_importers.items[0..limit] else filtered_importers.items;
 
     for (trimmed) |dep| {
-        std.debug.print("{s}\n", .{dep});
+        output.print("{s}\n", .{dep});
     }
 }

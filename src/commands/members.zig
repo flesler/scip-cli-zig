@@ -6,13 +6,13 @@ const output = @import("../output.zig");
 const paths = @import("../paths.zig");
 const symbols = @import("../symbols.zig");
 
-pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
+pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
     if (args.len == 0) {
         std.debug.print("Error: members requires a symbol name\n", .{});
         std.process.exit(1);
     }
 
-    var sess = try session.setup(allocator);
+    var sess = try session.setup(allocator, io);
     defer sess.deinit(allocator);
 
     var path_scope: ?[]const u8 = null;
@@ -87,16 +87,15 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
         };
 
         const leaf = symbols.extract_leaf_name(member.symbol);
-        defer allocator.free(leaf);
 
         if (names_only) {
-            std.debug.print("{s}\n", .{leaf});
+            output.print("{s}\n", .{leaf});
             continue;
         }
 
-        const line_range = try output.format_line_range(allocator, if (member.start_line) |l| @as(usize, @intCast(l)) else null, if (member.end_line) |l| @as(usize, @intCast(l)) else null, ":");
+        const line_range = try output.format_line_range(allocator, if (member.start_line) |l| @as(usize, @intCast(l)) else null, if (member.end_line) |l| @as(usize, @intCast(l)) else null, "-");
         defer allocator.free(line_range);
 
-        std.debug.print("{s} {s} {s}\n", .{ line_range, kind_str, leaf });
+        output.print("{s} {s} {s}\n", .{ line_range, kind_str, leaf });
     }
 }

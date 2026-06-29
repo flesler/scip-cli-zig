@@ -39,25 +39,25 @@ pub fn main(init: std.process.Init) !void {
     const cmd_args = args[2..];
 
     if (std.mem.eql(u8, command, "refs")) {
-        try commands.refs.main(allocator, cmd_args);
+        try commands.refs.main(allocator, init.io, cmd_args);
     } else if (std.mem.eql(u8, command, "code")) {
-        try commands.code.main(allocator, cmd_args);
+        try commands.code.main(allocator, init.io, cmd_args);
     } else if (std.mem.eql(u8, command, "search")) {
-        try commands.search.main(allocator, cmd_args);
+        try commands.search.main(allocator, init.io, cmd_args);
     } else if (std.mem.eql(u8, command, "symbols")) {
-        try commands.symbols.main(allocator, cmd_args);
+        try commands.symbols.main(allocator, init.io, cmd_args);
     } else if (std.mem.eql(u8, command, "rdeps")) {
-        try commands.rdeps.main(allocator, cmd_args);
+        try commands.rdeps.main(allocator, init.io, cmd_args);
     } else if (std.mem.eql(u8, command, "deps")) {
-        try commands.deps.main(allocator, cmd_args);
+        try commands.deps.main(allocator, init.io, cmd_args);
     } else if (std.mem.eql(u8, command, "members")) {
-        try commands.members.main(allocator, cmd_args);
+        try commands.members.main(allocator, init.io, cmd_args);
     } else if (std.mem.eql(u8, command, "skill")) {
         try commands.skill.main(allocator, cmd_args);
     } else if (std.mem.eql(u8, command, "analyze")) {
-        try commands.analyze.main(allocator, cmd_args);
+        try commands.analyze.main(allocator, init.io, cmd_args);
     } else if (std.mem.eql(u8, command, "reindex")) {
-        try commands.reindex.main(allocator, cmd_args);
+        try commands.reindex.main(allocator, init.io, cmd_args);
     } else {
         std.debug.print("Unknown command: {s}\n", .{command});
         print_help();

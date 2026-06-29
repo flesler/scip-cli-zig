@@ -11,13 +11,13 @@ pub const RefResult = struct { path: []const u8, line: usize };
 const ChunkInfo = struct { chunk_id: i64, start_line: ?i64, end_line: ?i64 };
 const DocInfo = struct { path: []const u8, chunks: std.ArrayList(ChunkInfo) };
 
-pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
+pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
     if (args.len == 0) {
         std.debug.print("Error: refs requires at least one symbol name\n", .{});
         std.process.exit(1);
     }
 
-    var sess = try session.setup(allocator);
+    var sess = try session.setup(allocator, io);
     defer sess.deinit(allocator);
 
     var path_scope: ?[]const u8 = null;
@@ -81,7 +81,7 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
     }
 
     // Get references
-    const RefGroup = struct { label: []const u8, refs: []const RefResult };
+    const RefGroup = struct { label: []const u8, refs: []const RefResult, query_name: []const u8 };
     var all_refs: std.ArrayList(RefGroup) = .empty;
     defer {
         for (all_refs.items) |r| {
@@ -99,13 +99,21 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
             const refs = try get_exact_refs(allocator, sess.db, sym.id, sess.project_root, limit, path_scope);
             if (refs.len > 0) {
                 const label = try output.symbol_output_label(allocator, group.query_name, sym.symbol, group.symbols.len);
-                try all_refs.append(allocator, .{ .label = label, .refs = refs });
+                try all_refs.append(allocator, .{ .label = label, .refs = refs, .query_name = group.query_name });
             }
         }
     }
 
     if (all_refs.items.len == 0) {
-        std.debug.print("No references found\n", .{});
+        var names: std.ArrayList([]const u8) = .empty;
+        defer names.deinit(allocator);
+        for (symbol_names.items) |n| {
+            try names.append(allocator, try std.fmt.allocPrint(allocator, "'{s}'", .{n}));
+        }
+        defer for (names.items) |n| allocator.free(n);
+        const joined = try std.mem.join(allocator, ", ", names.items);
+        defer allocator.free(joined);
+        std.debug.print("No references found for {s}\n", .{joined});
         std.process.exit(1);
     }
 
@@ -135,7 +143,7 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
 
         for (sorted_paths.items) |path| {
             if (paths.path_in_scope(path, path_scope)) {
-                std.debug.print("{s}\n", .{path});
+                output.print("{s}\n", .{path});
             }
         }
         return;
@@ -153,7 +161,7 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
 
             if (!seen.contains(key) and paths.path_in_scope(ref.path, path_scope)) {
                 try seen.put(key, {});
-                std.debug.print("{s}:{d}\n", .{ ref.path, ref.line });
+                output.print("{s}:{d}\n", .{ ref.path, ref.line });
             }
         }
     }
@@ -172,7 +180,6 @@ fn get_exact_refs(allocator: std.mem.Allocator, db: *sql.Db, symbol_id: i64, pro
 
     const symbol_str = stmt.columnText(0);
     const leaf = symbols.extract_leaf_name(symbol_str);
-    defer allocator.free(leaf);
 
     const path_clause: paths.PathFilterResult = if (path_scope) |scope| try paths.path_filter_sql(allocator, db, scope, "d") else .{ .clause = "", .params = &.{} };
 

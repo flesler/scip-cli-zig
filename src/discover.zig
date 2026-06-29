@@ -1,4 +1,6 @@
 const std = @import("std");
+const c = @import("c");
+const cache = @import("cache.zig");
 
 pub const SKIP_DIR_NAMES = [_][]const u8{
     "node_modules",
@@ -14,21 +16,33 @@ pub const SKIP_DIR_NAMES = [_][]const u8{
     "tmp",
 };
 
-fn read_json(allocator: std.mem.Allocator, path: []const u8) ?std.json.Value {
-    const file = std.fs.cwd().openFile(path, .{}) catch return null;
-    defer file.close();
+fn read_json(allocator: std.mem.Allocator, path: []const u8) ?std.json.Parsed(std.json.Value) {
+    const path_z = allocator.allocSentinel(u8, path.len, 0) catch return null;
+    defer allocator.free(path_z);
+    @memcpy(path_z[0..path.len], path);
 
-    const content = file.readToEndAlloc(allocator, 10 * 1024 * 1024) catch return null;
+    const file = c.fopen(path_z.ptr, "r") orelse return null;
+    defer _ = c.fclose(file);
+
+    _ = c.fseek(file, 0, c.SEEK_END);
+    const size = c.ftell(file);
+    _ = c.fseek(file, 0, c.SEEK_SET);
+
+    const content = allocator.alloc(u8, @as(usize, @intCast(size))) catch return null;
     defer allocator.free(content);
 
-    return std.json.parseFromSlice(std.json.Value, allocator, content, .{}) catch return null;
+    const bytes_read = c.fread(content.ptr, 1, @as(usize, @intCast(size)), file);
+    if (bytes_read != @as(usize, @intCast(size))) return null;
+
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, content, .{}) catch return null;
+    return parsed;
 }
 
 fn tsconfig_project_root(allocator: std.mem.Allocator, path: []const u8) bool {
-    const data = read_json(allocator, path) orelse return false;
-    defer data.deinit(allocator);
+    const parsed = read_json(allocator, path) orelse return false;
+    defer parsed.deinit();
 
-    const obj = switch (data.value) {
+    const obj = switch (parsed.value) {
         .object => |o| o,
         else => return false,
     };
@@ -47,10 +61,10 @@ fn tsconfig_project_root(allocator: std.mem.Allocator, path: []const u8) bool {
 }
 
 fn tsconfig_covers_subdirectories(allocator: std.mem.Allocator, tsconfig_path: []const u8) bool {
-    const data = read_json(allocator, tsconfig_path) orelse return false;
-    defer data.deinit(allocator);
+    const parsed = read_json(allocator, tsconfig_path) orelse return false;
+    defer parsed.deinit();
 
-    const obj = switch (data.value) {
+    const obj = switch (parsed.value) {
         .object => |o| o,
         else => return false,
     };
@@ -90,28 +104,28 @@ pub fn walk_tsconfig_projects(allocator: std.mem.Allocator, root: []const u8) ![
         projects.deinit(allocator);
     }
 
-    var dir = std.fs.cwd().openDir(root, .{ .iterate = true }) catch return projects.toOwnedSlice();
-    defer dir.close();
+    // Use find command to locate tsconfig files
+    const cmd = try std.fmt.allocPrint(allocator, "find {s} -name 'tsconfig*.json' -type f 2>/dev/null", .{root});
+    defer allocator.free(cmd);
 
-    var walker = dir.walk(allocator) catch return projects.toOwnedSlice();
-    defer walker.deinit(allocator);
+    const cmd_z = try allocator.allocSentinel(u8, cmd.len, 0);
+    @memcpy(cmd_z[0..cmd.len], cmd);
+    defer allocator.free(cmd_z);
 
-    while (walker.next() catch null) |entry| {
-        if (entry.kind != .file) continue;
-        
-        const basename = std.fs.path.basename(entry.path);
-        if (!std.mem.startsWith(u8, basename, "tsconfig") or !std.mem.endsWith(u8, basename, ".json")) {
-            continue;
-        }
+    const file = c.popen(cmd_z.ptr, "r") orelse return projects.toOwnedSlice(allocator);
+    defer _ = c.pclose(file);
 
-        const full_path = std.fs.path.join(allocator, &.{ root, entry.path }) catch continue;
-        defer allocator.free(full_path);
+    var buf: [4096]u8 = undefined;
+    while (c.fgets(&buf, buf.len, file)) |line_ptr| {
+        const line = std.mem.span(line_ptr);
+        const trimmed = std.mem.trim(u8, line, " \n\r");
+        if (trimmed.len == 0) continue;
 
-        if (!tsconfig_project_root(allocator, full_path)) continue;
+        if (!tsconfig_project_root(allocator, trimmed)) continue;
 
-        const project_dir = std.fs.path.dirname(full_path) orelse continue;
-        const resolved = std.fs.cwd().realpathAlloc(allocator, project_dir) catch continue;
-        
+        const project_dir = std.fs.path.dirname(trimmed) orelse continue;
+        const resolved = cache.realpath_alloc(allocator, project_dir) catch continue;
+
         if (!std.mem.startsWith(u8, resolved, root)) {
             allocator.free(resolved);
             continue;
@@ -120,7 +134,7 @@ pub fn walk_tsconfig_projects(allocator: std.mem.Allocator, root: []const u8) ![
         try projects.append(allocator, resolved);
     }
 
-    return projects.toOwnedSlice();
+    return projects.toOwnedSlice(allocator);
 }
 
 fn dedupe_nested(allocator: std.mem.Allocator, projects: [][]const u8) ![][]const u8 {
@@ -148,11 +162,11 @@ fn dedupe_nested(allocator: std.mem.Allocator, projects: [][]const u8) ![][]cons
     for (projects) |p| allocator.free(p);
     allocator.free(projects);
 
-    return kept.toOwnedSlice();
+    return kept.toOwnedSlice(allocator);
 }
 
 pub fn discover_typescript_projects(allocator: std.mem.Allocator, root: []const u8) ![][]const u8 {
-    const resolved_root = std.fs.cwd().realpathAlloc(allocator, root) catch return try allocator.alloc([]const u8, 1);
+    const resolved_root = cache.realpath_alloc(allocator, root) catch return try allocator.alloc([]const u8, 1);
     defer allocator.free(resolved_root);
 
     const discovered = walk_tsconfig_projects(allocator, resolved_root) catch return try allocator.alloc([]const u8, 1);
@@ -174,7 +188,11 @@ pub fn should_index_root_alongside_projects(allocator: std.mem.Allocator, root: 
     const root_tsconfig = std.fs.path.join(allocator, &.{ root, "tsconfig.json" }) catch return false;
     defer allocator.free(root_tsconfig);
 
-    if (!std.fs.cwd().access(root_tsconfig, .{})) {
+    const path_z = allocator.allocSentinel(u8, root_tsconfig.len, 0) catch return false;
+    defer allocator.free(path_z);
+    @memcpy(path_z[0..root_tsconfig.len], root_tsconfig);
+
+    if (c.access(path_z.ptr, c.F_OK) != 0) {
         return false;
     }
 

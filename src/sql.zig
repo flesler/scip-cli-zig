@@ -26,7 +26,8 @@ pub const Db = struct {
         _ = c.sqlite3_exec(self.handle, "PRAGMA query_only = ON;", null, null, null);
         _ = c.sqlite3_exec(self.handle, "PRAGMA temp_store = MEMORY;", null, null, null);
         _ = c.sqlite3_exec(self.handle, "PRAGMA cache_size = -64000;", null, null, null);
-        _ = c.sqlite3_exec(self.handle, "PRAGMA mmap_size = 268435456;", null, null, null);
+        // Temporarily disabled mmap_size to debug segfault
+        // _ = c.sqlite3_exec(self.handle, "PRAGMA mmap_size = 268435456;", null, null, null);
     }
 
     pub fn debug_execute(self: *Db, sql: []const u8) !void {

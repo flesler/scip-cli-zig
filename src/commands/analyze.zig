@@ -6,8 +6,8 @@ const output = @import("../output.zig");
 const paths = @import("../paths.zig");
 const symbols = @import("../symbols.zig");
 
-pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
-    var sess = try session.setup(allocator);
+pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
+    var sess = try session.setup(allocator, io);
     defer sess.deinit(allocator);
 
     var path_scope: ?[]const u8 = null;

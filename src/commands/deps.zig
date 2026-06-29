@@ -6,7 +6,7 @@ const output = @import("../output.zig");
 const paths = @import("../paths.zig");
 const symbols = @import("../symbols.zig");
 
-pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
+pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
     var path_arg: ?[]const u8 = null;
     var limit: usize = 10;
     var paths_only = false;
@@ -49,7 +49,7 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
     }
 
     // Setup session
-    var sess = try session.setup(allocator);
+    var sess = try session.setup(allocator, io);
     defer sess.deinit(allocator);
 
     // Resolve path scope
@@ -279,7 +279,7 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
         }.lessThan);
 
         for (sorted_paths.items) |path| {
-            std.debug.print("{s}\n", .{path});
+            output.print("{s}\n", .{path});
         }
         return;
     }
@@ -296,10 +296,10 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
         if (dep.def_path) |p| {
             if (paths.path_in_scope(p, path_scope)) {
                 const line = if (dep.def_line) |l| l + 1 else 1;
-                std.debug.print("{s}:{d}  {s}\n", .{p, line, name});
+                output.print("{s}:{d}  {s}\n", .{p, line, name});
             }
         } else {
-            std.debug.print("{s}\n", .{name});
+            output.print("{s}\n", .{name});
         }
     }
 }

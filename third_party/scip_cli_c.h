@@ -8,5 +8,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <limits.h>
+#include <fcntl.h>
+#include <dirent.h>
 
 #endif

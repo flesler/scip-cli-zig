@@ -41,7 +41,6 @@ pub fn find_project_root_and_language(allocator: std.mem.Allocator, start_dir: ?
     defer if (start_dir == null) allocator.free(start);
 
     var current = try realpath_alloc(allocator, start);
-    defer allocator.free(current);
 
     while (true) {
         if (check_markers(current)) |lang| {
@@ -50,6 +49,7 @@ pub fn find_project_root_and_language(allocator: std.mem.Allocator, start_dir: ?
 
         const parent = std.fs.path.dirname(current);
         if (parent == null or std.mem.eql(u8, parent.?, current)) {
+            allocator.free(current);
             return .{ .root = null, .lang = null };
         }
         allocator.free(current);

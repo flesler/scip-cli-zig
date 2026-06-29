@@ -1,6 +1,7 @@
 const std = @import("std");
 const sql = @import("sql.zig");
 const symbols = @import("symbols.zig");
+const cache = @import("cache.zig");
 
 pub const MergeError = error{
     DatabaseError,
@@ -16,15 +17,15 @@ pub fn merge_sqlite_indexes(allocator: std.mem.Allocator, part_paths: []const []
     // Create parent directory if needed
     if (std.fs.path.dirname(output_path)) |parent| {
         if (parent.len > 0) {
-            std.fs.cwd().makePath(parent) catch {};
+            cache.mkdir_p(allocator, parent) catch {};
         }
     }
 
     // Remove existing output file
-    std.fs.cwd().deleteFile(output_path) catch {};
+    cache.remove_file(output_path);
 
     // Copy first part to output
-    std.fs.cwd().copyFile(part_paths[0], std.fs.cwd(), output_path, .{}) catch {
+    cache.copy_file(allocator, part_paths[0], output_path) catch {
         return MergeError.FileOperationError;
     };
 

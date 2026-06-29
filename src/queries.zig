@@ -15,10 +15,7 @@ pub const FileSymbolResult = struct { id: i64, symbol: []const u8, display_name:
 
 pub fn resolve_symbol(allocator: std.mem.Allocator, db: *sql.Db, name: []const u8, kind_filter: ?symbols.SymbolKind, limit: ?usize, path_scope: ?[]const u8) ![]const SymbolResult {
     const qualifier_parts = try symbols.parse_qualified_name(name, allocator);
-    defer {
-        for (qualifier_parts.qualifier_parts) |part| allocator.free(part);
-        allocator.free(qualifier_parts.qualifier_parts);
-    }
+    defer allocator.free(qualifier_parts.qualifier_parts);
     
     const search_name = if (qualifier_parts.qualifier_parts.len > 0) qualifier_parts.leaf else name;
     const escaped = try sql_escape_like(allocator, search_name);
@@ -68,11 +65,28 @@ pub fn resolve_symbol(allocator: std.mem.Allocator, db: *sql.Db, name: []const u
     , .{ like_clause, path_clause.clause, kind_clause, if (limit != null and qualifier_parts.qualifier_parts.len == 0) "LIMIT ?" else "" });
     defer allocator.free(sql_str);
     
-    // Execute query (simplified - actual implementation needs proper parameter binding)
+    // Execute query
     var stmt = db.prepare(sql_str) catch return QueryError.DatabaseError;
     defer stmt.deinit();
     
-    // Bind parameters would go here
+    // Bind LIKE pattern parameters
+    var param_idx: i32 = 1;
+    for (like_patterns) |pattern| {
+        stmt.bindText(param_idx, pattern) catch return QueryError.DatabaseError;
+        param_idx += 1;
+    }
+    
+    // Bind path filter parameters if any
+    for (path_clause.params) |param| {
+        stmt.bindText(param_idx, param) catch return QueryError.DatabaseError;
+        param_idx += 1;
+    }
+    
+    // Bind limit parameter if present
+    if (limit != null and qualifier_parts.qualifier_parts.len == 0) {
+        stmt.bindInt64(param_idx, @intCast(limit.?)) catch return QueryError.DatabaseError;
+    }
+    
     while (stmt.step() catch false) {
         const id = stmt.columnInt64(0);
         const symbol = try allocator.dupe(u8, stmt.columnText(1));
@@ -131,9 +145,9 @@ pub fn resolve_file(allocator: std.mem.Allocator, db: *sql.Db, file_pattern: []c
     defer allocator.free(escaped_basename);
     
     var candidates: std.ArrayList([]const u8) = .empty;
+    defer candidates.deinit(allocator);
     errdefer {
         for (candidates.items) |c| allocator.free(c);
-        candidates.deinit(allocator);
     }
     
     // Try exact match first
@@ -156,8 +170,10 @@ pub fn resolve_file(allocator: std.mem.Allocator, db: *sql.Db, file_pattern: []c
         , .{});
         defer allocator.free(suffix_sql);
         
-        var stmt2 = db.prepare(suffix_sql) catch return candidates.toOwnedSlice(allocator);
-        defer stmt.deinit();
+        var stmt2 = db.prepare(suffix_sql) catch {
+            return candidates.toOwnedSlice(allocator);
+        };
+        defer stmt2.deinit();
         
         const pattern1 = try std.fmt.allocPrint(allocator, "%/{s}", .{escaped});
         defer allocator.free(pattern1);
@@ -180,8 +196,10 @@ pub fn resolve_file(allocator: std.mem.Allocator, db: *sql.Db, file_pattern: []c
         , .{});
         defer allocator.free(ext_sql);
         
-        var stmt2 = db.prepare(ext_sql) catch return candidates.toOwnedSlice(allocator);
-        defer stmt.deinit();
+        var stmt2 = db.prepare(ext_sql) catch {
+            return candidates.toOwnedSlice(allocator);
+        };
+        defer stmt2.deinit();
         
         const pattern2 = try std.fmt.allocPrint(allocator, "%/{s}", .{escaped_basename});
         defer allocator.free(pattern2);
@@ -203,8 +221,10 @@ pub fn resolve_file(allocator: std.mem.Allocator, db: *sql.Db, file_pattern: []c
             , .{});
             defer allocator.free(ext_sql);
             
-            var stmt2 = db.prepare(ext_sql) catch continue;
-            defer stmt.deinit();
+            var stmt2 = db.prepare(ext_sql) catch {
+                continue;
+            };
+            defer stmt2.deinit();
             
             const pattern1 = try std.fmt.allocPrint(allocator, "%/{s}{s}", .{ escaped_basename, ext });
             defer allocator.free(pattern1);
@@ -218,8 +238,10 @@ pub fn resolve_file(allocator: std.mem.Allocator, db: *sql.Db, file_pattern: []c
         
         // Try fuzzy match
         const fuzzy_sql = "SELECT relative_path FROM documents WHERE relative_path LIKE ? ESCAPE '\\'";
-        var stmt2 = db.prepare(fuzzy_sql) catch return candidates.toOwnedSlice(allocator);
-        defer stmt.deinit();
+        var stmt2 = db.prepare(fuzzy_sql) catch {
+            return candidates.toOwnedSlice(allocator);
+        };
+        defer stmt2.deinit();
         
         const fuzzy_pattern = try std.fmt.allocPrint(allocator, "%{s}%", .{escaped});
         defer allocator.free(fuzzy_pattern);
@@ -384,7 +406,9 @@ pub fn get_members(allocator: std.mem.Allocator, db: *sql.Db, symbol_id: i64) ![
         return &.{};
     }
     
-    const parent_symbol = stmt.columnText(0);
+    const parent_symbol_slice = stmt.columnText(0);
+    const parent_symbol = try allocator.dupe(u8, parent_symbol_slice);
+    defer allocator.free(parent_symbol);
     const escaped_parent = try sql_escape_like(allocator, parent_symbol);
     defer allocator.free(escaped_parent);
     
@@ -398,7 +422,7 @@ pub fn get_members(allocator: std.mem.Allocator, db: *sql.Db, symbol_id: i64) ![
     ;
     
     var stmt2 = db.prepare(members_sql) catch return QueryError.DatabaseError;
-    defer stmt.deinit();
+    defer stmt2.deinit();
     
     const like_pattern = try std.fmt.allocPrint(allocator, "{s}%", .{escaped_parent});
     defer allocator.free(like_pattern);
@@ -510,7 +534,7 @@ pub fn resolve_document_path(allocator: std.mem.Allocator, db: *sql.Db, symbol_s
     
     const basename_sql = "SELECT relative_path FROM documents WHERE relative_path LIKE ? ESCAPE '\\'";
     var stmt2 = db.prepare(basename_sql) catch return extracted;
-    defer stmt.deinit();
+    defer stmt2.deinit();
     
     const pattern = try std.fmt.allocPrint(allocator, "%{s}", .{escaped_basename});
     defer allocator.free(pattern);

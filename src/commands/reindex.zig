@@ -1,4 +1,5 @@
 const std = @import("std");
+const c = @import("c");
 const sql = @import("../sql.zig");
 const project = @import("../project.zig");
 const cache = @import("../cache.zig");
@@ -6,7 +7,7 @@ const indexing = @import("../indexing.zig");
 const paths = @import("../paths.zig");
 const scope = @import("../scope.zig");
 
-pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
+pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
     const root_lang = try project.find_project_root_and_language(allocator, null);
     if (root_lang.root == null) {
         std.debug.print("Error: Could not find project root\n", .{});
@@ -76,14 +77,13 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const cache_dir = try cache.get_cache_dir(allocator, root);
     defer allocator.free(cache_dir);
 
-    try std.fs.cwd().makePath(cache_dir);
+    try cache.mkdir_p(allocator, cache_dir);
 
-    const lock = try cache.index_build_lock(allocator, cache_dir);
-    defer std.posix.close(lock);
+    _ = try cache.index_build_lock(allocator, cache_dir);
 
     try cache.cleanup_in_progress_index(allocator, cache_dir);
 
-    const result = indexing.index_project(allocator, root, lang, cache_dir, true, false) catch {
+    const result = indexing.index_project(allocator, io, root, lang, cache_dir, true, false) catch {
         try cache.cleanup_in_progress_index(allocator, cache_dir);
         std.debug.print("Error: indexing failed\n", .{});
         std.process.exit(1);
@@ -93,12 +93,16 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const next_db = try cache.index_db_path(allocator, cache_dir, true);
     defer allocator.free(next_db);
 
-    const stat = std.fs.cwd().statFile(next_db) catch {
+    const next_db_z = try allocator.allocSentinel(u8, next_db.len, 0);
+    @memcpy(next_db_z[0..next_db.len], next_db);
+    defer allocator.free(next_db_z);
+
+    var stat_buf: c.struct_stat = undefined;
+    if (c.stat(next_db_z.ptr, &stat_buf) != 0) {
         try cache.cleanup_in_progress_index(allocator, cache_dir);
         std.debug.print("Error: No index.db found after indexing\n", .{});
         std.process.exit(1);
-    };
-    _ = stat;
+    }
 
     try cache.promote_next_index(allocator, cache_dir);
 

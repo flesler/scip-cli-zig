@@ -4,6 +4,7 @@ const config = @import("config.zig");
 const queries = @import("queries.zig");
 const output = @import("output.zig");
 const sql = @import("sql.zig");
+const indexing = @import("indexing.zig");
 
 pub const SessionError = error{
     ProjectNotFound,
@@ -19,11 +20,12 @@ pub const Session = struct {
 
     pub fn deinit(self: *Session, allocator: std.mem.Allocator) void {
         self.db.close();
+        allocator.destroy(self.db);
         allocator.free(self.project_root);
     }
 };
 
-pub fn setup(allocator: std.mem.Allocator) !Session {
+pub fn setup(allocator: std.mem.Allocator, io: std.Io) !Session {
     const project_root = try project.find_project_root(allocator, null) orelse {
         std.debug.print("Error: Could not find project root\n", .{});
         return SessionError.ProjectNotFound;
@@ -33,24 +35,14 @@ pub fn setup(allocator: std.mem.Allocator) !Session {
     // Load config (validates it exists and is readable)
     _ = try config.load_project_config(allocator, project_root);
 
-    // Open database
-    const db_path = try std.fs.path.join(allocator, &.{ project_root, ".scip-cli", "index.db" });
-    defer allocator.free(db_path);
-
-    const db_ptr = try allocator.create(sql.Db);
-    errdefer allocator.destroy(db_ptr);
-    
-    db_ptr.* = sql.Db.open(db_path) catch {
-        std.debug.print("Error: Could not open index database at {s}\n", .{db_path});
+    // Get database via indexing.get_db (uses cache system)
+    const db = indexing.get_db(allocator, io, project_root) catch {
+        std.debug.print("Error: Could not open index database\n", .{});
         return SessionError.DatabaseError;
     };
-    errdefer db_ptr.close();
-
-    // Configure for read operations
-    db_ptr.configure_read_connection();
 
     return Session{
-        .db = db_ptr,
+        .db = db,
         .project_root = project_root,
     };
 }

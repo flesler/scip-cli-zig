@@ -96,7 +96,7 @@ fn is_directory(path: []const u8) bool {
 
     var stat_buf: c.struct_stat = undefined;
     if (c.stat(path_z.ptr, &stat_buf) != 0) return false;
-    return c.S_ISDIR(stat_buf.st_mode) != 0;
+    return c.S_ISDIR(stat_buf.st_mode);
 }
 
 pub fn resolve_index_roots(allocator: std.mem.Allocator, project_root: []const u8, settings: ProjectSettings) ![][]const u8 {
@@ -121,9 +121,9 @@ pub fn resolve_index_roots(allocator: std.mem.Allocator, project_root: []const u
             return error.IndexRootNotFound;
         }
 
-        const relative = try std.fs.path.relative(allocator, base, resolved);
+        const relative = try std.fs.path.relative(allocator, "", null, base, resolved);
         try roots.append(allocator, relative);
     }
 
-    return roots.toOwnedSlice();
+    return roots.toOwnedSlice(allocator);
 }
