@@ -2,16 +2,16 @@
 
 ## Supported Versions
 
-| Version | Supported          |
-| ------- | ------------------ |
-| latest  | :white_check_mark: |
-| < latest| :x:                |
+|Version|Supported|
+|---|---|
+|latest|:white_check_mark:|
+|< latest|:x:|
 
 ## Reporting a Vulnerability
 
 **Do not open public issues for security vulnerabilities.**
 
-If you discover a security vulnerability, please email **ariel.flesler@gmail.com** with:
+If you discover a security vulnerability, please email **aflesler@gmail.com** with:
 
 - Description of the vulnerability
 - Steps to reproduce or proof of concept

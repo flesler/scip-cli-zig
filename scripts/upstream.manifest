@@ -6,3 +6,7 @@
 
 scip_cli/SKILL.md|src/commands/SKILL.md|skill-zig
 tests/fixtures|tests/fixtures|
+.github/ISSUE_TEMPLATE|.github/ISSUE_TEMPLATE|
+CODE_OF_CONDUCT.md|CODE_OF_CONDUCT.md|
+LICENSE|LICENSE|
+SECURITY.md|SECURITY.md|
