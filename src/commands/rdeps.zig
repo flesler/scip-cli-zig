@@ -122,6 +122,6 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
     const trimmed = if (filtered_importers.items.len > limit) filtered_importers.items[0..limit] else filtered_importers.items;
 
     for (trimmed) |dep| {
-        output.print("{s}\n", .{dep});
+        output.print(io, "{s}\n", .{dep});
     }
 }

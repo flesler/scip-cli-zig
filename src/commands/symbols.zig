@@ -98,6 +98,6 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
         const line_range = try output.format_line_range(allocator, if (sym.start_line) |l| @as(usize, @intCast(l)) else null, if (sym.end_line) |l| @as(usize, @intCast(l)) else null, "-");
         defer allocator.free(line_range);
 
-        output.print("{s} {s} {s}\n", .{line_range, kind_str, name});
+        output.print(io, "{s} {s} {s}\n", .{line_range, kind_str, name});
     }
 }

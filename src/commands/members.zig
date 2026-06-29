@@ -89,13 +89,13 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
         const leaf = symbols.extract_leaf_name(member.symbol);
 
         if (names_only) {
-            output.print("{s}\n", .{leaf});
+            output.print(io, "{s}\n", .{leaf});
             continue;
         }
 
         const line_range = try output.format_line_range(allocator, if (member.start_line) |l| @as(usize, @intCast(l)) else null, if (member.end_line) |l| @as(usize, @intCast(l)) else null, "-");
         defer allocator.free(line_range);
 
-        output.print("{s} {s} {s}\n", .{ line_range, kind_str, leaf });
+        output.print(io, "{s} {s} {s}\n", .{ line_range, kind_str, leaf });
     }
 }

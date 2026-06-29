@@ -511,3 +511,44 @@
 - **Issue**: `project_cache_slug` creates an ArrayList for building the slug but never calls `deinit()` on it.
 - **Resolution**: Added `defer slug.deinit(allocator)` after creating the ArrayList.
 - **Lesson**: ArrayList must always be deinitialized to free its internal buffer.
+
+### 75. `std.io.getStdOut().writer()` removed in Zig 0.17.0-dev
+- **Time lost**: ~30 min
+- **Issue**: All command output was going to stderr instead of stdout because `std.debug.print` writes to stderr. Attempted to use `std.io.getStdOut().writer()` but this API doesn't exist in Zig 0.17.0-dev.
+- **Resolution**: Changed `output.print` to use `std.Io.File.writeStreamingAll` with `std.Io.File.stdout()`. This required threading `io: std.Io` through the entire call chain from `main` down to all output functions. Updated all command files (search, refs, symbols, code, members, rdeps, deps) to pass `io` to output functions.
+- **Lesson**: Zig 0.17.0-dev completely restructured I/O around the `std.Io` vtable interface. All I/O operations now require an `Io` instance. The old `std.io` module is gone.
+
+### 76. `output.print` signature change cascades through all commands
+- **Time lost**: ~20 min
+- **Issue**: After changing `output.print` to accept `io: std.Io` as first parameter, all call sites broke.
+- **Resolution**: Systematically updated all command files to pass `io` to `output.print`, `output.maybe_print_symbol_header`, and `output.print_def_truncation_notice`. Files updated: search.zig, refs.zig, symbols.zig, code.zig, members.zig, rdeps.zig, deps.zig, main.zig.
+- **Lesson**: When changing a core utility function signature, expect widespread impact. Use grep to find all call sites and update them systematically.
+
+### 77. `--version` output on stderr instead of stdout
+- **Time lost**: ~5 min
+- **Issue**: The `--version` command in main.zig was using `std.debug.print` which writes to stderr, but cross-comparison tests expect it on stdout.
+- **Resolution**: Changed to use `output.print(init.io, ...)` to write to stdout. Added `const output = @import("output.zig");` to main.zig.
+- **Lesson**: All user-facing output should go to stdout. Only error messages and diagnostics should go to stderr.
+
+### 78. Cross-comparison test infrastructure missing
+- **Time lost**: ~15 min (setup)
+- **Issue**: No systematic way to verify Zig implementation matches Python reference implementation.
+- **Resolution**: Created `tests/cross/test_cross_parity.py` modeled after Go's `internal/cross/` infrastructure. Includes CLISession class for running both implementations, normalize_output for comparison, and comprehensive test cases covering all commands (search, symbols, code, refs, members, rdeps, deps).
+- **Lesson**: Cross-implementation parity tests are essential for migration projects. Base them on proven patterns from other migrations (Go version in this case).
+
+### 79. Upstream sync infrastructure missing
+- **Time lost**: ~10 min (setup)
+- **Issue**: No way to keep shared files (fixtures, SKILL.md) in sync with upstream Python reference.
+- **Resolution**: Created `scripts/sync-upstream.sh` and `scripts/upstream.manifest` modeled after Go's sync infrastructure. Supports `--check` and `--apply` modes, resolves upstream from local checkout or sparse clone, applies overlays for Zig-specific modifications.
+- **Lesson**: Migration projects should sync shared test fixtures and documentation from upstream to ensure consistency across implementations.
+
+### 80. Python scip-cli not installed in test environment
+- **Time lost**: ~10 min
+- **Issue**: Cross-comparison tests skipped because Python scip-cli binary wasn't found or not working.
+- **Resolution**: Ran `pip install -e .` in `/home/flesler/Code/scip-cli` to install Python version in development mode. Tests also preserve PYTHONPATH when overriding HOME to ensure Python can find its modules.
+- **Lesson**: Test infrastructure should verify prerequisites and provide clear error messages when they're missing.
+
+## Time Tracking (Session 5)
+- Additional time this session: ~2 hours
+- Total API issue time: ~13.5 hours
+- **Key insight**: The Zig 0.17.0-dev I/O restructuring around `std.Io` is pervasive. Every I/O operation requires threading an `Io` instance through the call chain. This is a fundamental architectural change from previous versions. Cross-comparison testing infrastructure is essential for verifying migration correctness.

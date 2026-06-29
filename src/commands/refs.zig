@@ -143,7 +143,7 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
 
         for (sorted_paths.items) |path| {
             if (paths.path_in_scope(path, path_scope)) {
-                output.print("{s}\n", .{path});
+                output.print(io, "{s}\n", .{path});
             }
         }
         return;
@@ -151,7 +151,7 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
 
     const show_headers = all_refs.items.len > 1;
     for (all_refs.items) |group| {
-        output.maybe_print_symbol_header(group.label, show_headers);
+        output.maybe_print_symbol_header(io, group.label, show_headers);
         var seen = std.StringHashMap(void).init(allocator);
         defer seen.deinit();
 
@@ -161,7 +161,7 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
 
             if (!seen.contains(key) and paths.path_in_scope(ref.path, path_scope)) {
                 try seen.put(key, {});
-                output.print("{s}:{d}\n", .{ ref.path, ref.line });
+                output.print(io, "{s}:{d}\n", .{ ref.path, ref.line });
             }
         }
     }

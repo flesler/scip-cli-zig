@@ -140,7 +140,7 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
             const label = try output.symbol_output_label(allocator, group.query_name, sym.symbol, group.symbols.len);
             defer allocator.free(label);
 
-            output.maybe_print_symbol_header(label, show_headers);
+            output.maybe_print_symbol_header(io, label, show_headers);
 
             if (snippet) {
                 const start_usize: ?usize = if (location.start_line) |sl| @intCast(sl) else null;
@@ -149,7 +149,7 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
                 if (lines == null) {
                     const line_range = try output.format_line_range(allocator, start_usize, end_usize, ":");
                     defer allocator.free(line_range);
-                    output.print("{s}:{s} [file not found]\n", .{ location.relative_path, line_range });
+                    output.print(io, "{s}:{s} [file not found]\n", .{ location.relative_path, line_range });
                     printed += 1;
                     continue;
                 }
@@ -165,9 +165,9 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
 
                 if (line_numbers) {
                     const start_line = if (start_usize) |sl| sl + 1 else 0;
-                    output.print("{s}:{s} {d}|{s}\n", .{ location.relative_path, line_range, start_line, first_line });
+                    output.print(io, "{s}:{s} {d}|{s}\n", .{ location.relative_path, line_range, start_line, first_line });
                 } else {
-                    output.print("{s}:{s} {s}\n", .{ location.relative_path, line_range, first_line });
+                    output.print(io, "{s}:{s} {s}\n", .{ location.relative_path, line_range, first_line });
                 }
                 printed += 1;
                 continue;
@@ -184,7 +184,7 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
                 std.debug.print("Warning: offset {d} is beyond definition\n", .{offset});
                 const line_range = try output.format_line_range(allocator, start_usize, end_usize, ":");
                 defer allocator.free(line_range);
-                output.print("{s}:{s}\n", .{ location.relative_path, line_range });
+                output.print(io, "{s}:{s}\n", .{ location.relative_path, line_range });
                 printed += 1;
                 continue;
             }
@@ -195,14 +195,14 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
             const line_range = try output.format_line_range(allocator, start_usize, end_usize, ":");
             defer allocator.free(line_range);
 
-            output.print("{s}:{s}\n", .{ location.relative_path, line_range });
-            output.print("{s}\n", .{result.body});
+            output.print(io, "{s}:{s}\n", .{ location.relative_path, line_range });
+            output.print(io, "{s}\n", .{result.body});
 
             if (result.truncated) {
                 const lines_shown = if (result.end_line >= result.start_line) result.end_line - result.start_line + 1 else 0;
                 const line_limited = max_def_lines != null and max_def_lines.? > 0 and lines_shown >= max_def_lines.?;
                 if (line_limited and offset + lines_shown < def_body_lines) {
-                    output.print_def_truncation_notice(group.query_name, offset, lines_shown, @intCast(def_body_lines));
+                    output.print_def_truncation_notice(io, group.query_name, offset, lines_shown, @intCast(def_body_lines));
                 }
             }
             printed += 1;

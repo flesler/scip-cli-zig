@@ -5,9 +5,11 @@ const symbols = @import("symbols.zig");
 pub const DEFAULT_MAX_DEF_LINES: usize = 80;
 pub const DEFAULT_MAX_DEF_CHARS: usize = 32_000;
 
-pub fn print(comptime fmt: []const u8, args: anytype) void {
-    const stdout = std.io.getStdOut().writer();
-    stdout.print(fmt, args) catch {};
+pub fn print(io: std.Io, comptime fmt: []const u8, args: anytype) void {
+    const stdout = std.Io.File.stdout();
+    const formatted = std.fmt.allocPrint(std.heap.page_allocator, fmt, args) catch return;
+    defer std.heap.page_allocator.free(formatted);
+    std.Io.File.writeStreamingAll(stdout, io, formatted) catch {};
 }
 
 pub fn ambiguous_label(allocator: std.mem.Allocator, sym_str: []const u8) ![]const u8 {
@@ -30,9 +32,9 @@ pub fn symbol_output_label(allocator: std.mem.Allocator, query_name: []const u8,
     return allocator.dupe(u8, query_name);
 }
 
-pub fn maybe_print_symbol_header(label: []const u8, show_header: bool) void {
+pub fn maybe_print_symbol_header(io: std.Io, label: []const u8, show_header: bool) void {
     if (show_header) {
-        print("{s}\n", .{label});
+        print(io, "{s}\n", .{label});
     }
 }
 
@@ -161,10 +163,10 @@ fn add_line_numbers(allocator: std.mem.Allocator, body: []const u8, start_line: 
     return result.toOwnedSlice(allocator);
 }
 
-pub fn print_def_truncation_notice(query_name: []const u8, body_offset: usize, lines_shown: usize, def_body_lines: usize) void {
+pub fn print_def_truncation_notice(io: std.Io, query_name: []const u8, body_offset: usize, lines_shown: usize, def_body_lines: usize) void {
     const next_offset = body_offset + lines_shown;
     if (next_offset >= def_body_lines) return;
     
     const at_line = body_offset + lines_shown;
-    print("Warning: truncated at line {d}/{d} of definition. Continue: code --offset {d} {s}\n", .{ at_line, def_body_lines, next_offset, query_name });
+    print(io, "Warning: truncated at line {d}/{d} of definition. Continue: code --offset {d} {s}\n", .{ at_line, def_body_lines, next_offset, query_name });
 }

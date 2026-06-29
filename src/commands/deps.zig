@@ -279,7 +279,7 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
         }.lessThan);
 
         for (sorted_paths.items) |path| {
-            output.print("{s}\n", .{path});
+            output.print(io, "{s}\n", .{path});
         }
         return;
     }
@@ -296,10 +296,10 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
         if (dep.def_path) |p| {
             if (paths.path_in_scope(p, path_scope)) {
                 const line = if (dep.def_line) |l| l + 1 else 1;
-                output.print("{s}:{d}  {s}\n", .{p, line, name});
+                output.print(io, "{s}:{d}  {s}\n", .{p, line, name});
             }
         } else {
-            output.print("{s}\n", .{name});
+            output.print(io, "{s}\n", .{name});
         }
     }
 }

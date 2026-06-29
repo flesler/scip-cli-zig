@@ -3,6 +3,7 @@ const version = @import("version.zig");
 const symbols = @import("symbols.zig");
 const session = @import("session.zig");
 const commands = @import("commands/commands.zig");
+const output = @import("output.zig");
 
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
@@ -26,7 +27,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (std.mem.eql(u8, command, "--version")) {
         const exe_path = args[0];
-        std.debug.print("scip-cli {s} ({s})\n", .{ version.version, exe_path });
+        output.print(init.io, "scip-cli {s} ({s})\n", .{ version.version, exe_path });
         return;
     }
 
