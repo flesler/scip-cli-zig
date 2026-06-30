@@ -47,18 +47,18 @@ fn merge_one_database(allocator: std.mem.Allocator, dest_db: *sql.Db, part_path:
     // Attach source database
     const attach_sql = try std.fmt.allocPrint(allocator, "ATTACH DATABASE '{s}' AS src", .{part_path});
     defer allocator.free(attach_sql);
-    
+
     dest_db.debug_execute(attach_sql) catch return;
 
     // Create temporary mapping tables
     dest_db.debug_execute(
         \\CREATE TEMPORARY TABLE doc_map (old_id INTEGER, new_id INTEGER)
     ) catch return;
-    
+
     dest_db.debug_execute(
         \\CREATE TEMPORARY TABLE symbol_map (old_id INTEGER, new_id INTEGER)
     ) catch return;
-    
+
     dest_db.debug_execute(
         \\CREATE TEMPORARY TABLE chunk_map (old_id INTEGER, new_id INTEGER)
     ) catch return;
@@ -87,7 +87,7 @@ fn merge_one_database(allocator: std.mem.Allocator, dest_db: *sql.Db, part_path:
         \\WHERE {s}
     , .{exclude_vars});
     defer allocator.free(symbols_sql);
-    
+
     dest_db.debug_execute(symbols_sql) catch return;
 
     dest_db.debug_execute(

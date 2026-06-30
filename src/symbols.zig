@@ -20,6 +20,15 @@ pub const SymbolKind = enum {
             .unknown => "unknown",
         };
     }
+
+    pub fn parseFilter(name: []const u8) ?SymbolKind {
+        for (filterable_values()) |kind| {
+            if (std.mem.eql(u8, name, toString(kind))) {
+                return kind;
+            }
+        }
+        return null;
+    }
 };
 
 pub fn kind_sql_clause(kind: SymbolKind) []const u8 {
@@ -141,10 +150,7 @@ pub fn symbol_matches_qualifier(symbol: []const u8, qualifier_parts: [][]const u
     if (std.mem.indexOf(u8, tail, search) != null) return true;
 
     const container = qualifier_parts[qualifier_parts.len - 1];
-    const pattern = std.fmt.allocPrint(std.heap.page_allocator, "{s}#typeLiteral\\d+:{s}\\.", .{ container, leaf }) catch return false;
-    defer std.heap.page_allocator.free(pattern);
-
-    if (simple_regex_match(tail, pattern)) {
+    if (matches_type_literal_field(tail, container, leaf)) {
         if (qualifier_parts.len == 1) return true;
         for (qualifier_parts[0 .. qualifier_parts.len - 1]) |part| {
             if (std.mem.indexOf(u8, symbol, part) == null) return false;
@@ -189,10 +195,24 @@ pub fn symbol_matches_qualifier(symbol: []const u8, qualifier_parts: [][]const u
     return false;
 }
 
-fn simple_regex_match(haystack: []const u8, pattern: []const u8) bool {
-    _ = haystack;
-    _ = pattern;
-    return false;
+fn matches_type_literal_field(tail: []const u8, container: []const u8, leaf: []const u8) bool {
+    const marker = std.fmt.allocPrint(std.heap.page_allocator, "{s}#typeLiteral", .{container}) catch return false;
+    defer std.heap.page_allocator.free(marker);
+
+    const pos = std.mem.indexOf(u8, tail, marker) orelse return false;
+    var i = pos + marker.len;
+    while (i < tail.len and std.ascii.isDigit(tail[i])) {
+        i += 1;
+    }
+    if (i >= tail.len or tail[i] != ':') {
+        return false;
+    }
+    i += 1;
+    if (!std.mem.startsWith(u8, tail[i..], leaf)) {
+        return false;
+    }
+    i += leaf.len;
+    return i < tail.len and tail[i] == '.';
 }
 
 pub fn extract_leaf_name(symbol: []const u8) []const u8 {

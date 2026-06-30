@@ -77,6 +77,7 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
             continue;
         }
         const trimmed = if (resolved.len > limit) resolved[0..limit] else resolved;
+        try output.warn_ambiguous_refs(allocator, sess.db, query_name, trimmed);
         try groups.append(allocator, .{ .query_name = query_name, .symbols = trimmed });
     }
 
@@ -219,7 +220,10 @@ fn get_exact_refs(allocator: std.mem.Allocator, db: *sql.Db, symbol_id: i64, pro
         stmt2.bindInt64(param_idx + 1, @intCast(sql_offset)) catch break;
 
         var chunks: std.ArrayList(struct { chunk_id: i64, doc_id: i64, start_line: ?i64, end_line: ?i64, rel_path: []const u8 }) = .empty;
-        defer chunks.deinit(allocator);
+        defer {
+            for (chunks.items) |c| allocator.free(c.rel_path);
+            chunks.deinit(allocator);
+        }
 
         while (stmt2.step() catch false) {
             const chunk_id = stmt2.columnInt64(0);
@@ -278,10 +282,18 @@ fn get_exact_refs(allocator: std.mem.Allocator, db: *sql.Db, symbol_id: i64, pro
         const result = try allocator.dupe(RefResult, trimmed);
         for (results.items) |r| allocator.free(r.path);
         results.deinit(allocator);
+        std.mem.sort(RefResult, result, {}, refResultLessThan);
         return result;
     }
 
+    std.mem.sort(RefResult, results.items, {}, refResultLessThan);
     return results.toOwnedSlice(allocator);
+}
+
+fn refResultLessThan(_: void, a: RefResult, b: RefResult) bool {
+    const path_order = std.mem.order(u8, a.path, b.path);
+    if (path_order != .eq) return path_order == .lt;
+    return a.line < b.line;
 }
 
 fn refs_from_chunk_groups(allocator: std.mem.Allocator, by_doc: *std.AutoHashMap(i64, DocInfo), project_root: []const u8, leaf: []const u8) ![]const RefResult {
@@ -305,10 +317,12 @@ fn refs_from_chunk_groups(allocator: std.mem.Allocator, by_doc: *std.AutoHashMap
 
         for (chunks_list) |chunk| {
             if (chunk.start_line) |sl| {
-                if (min_line == null or sl < min_line.?) min_line = sl;
-                if (max_line == null or sl > max_line.?) max_line = sl;
+                min_line = if (min_line) |m| @min(m, sl) else sl;
                 if (chunk.end_line) |el| {
+                    max_line = if (max_line) |m| @max(m, el) else el;
                     if (el != sl) all_single_line = false;
+                } else {
+                    all_single_line = false;
                 }
             }
         }

@@ -1,1 +1,1 @@
-pub const version = "2.3.0";
+pub const version = "2.5.0";

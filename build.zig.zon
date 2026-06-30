@@ -1,10 +1,13 @@
 .{
     .name = .scipcli,
-    .version = "2.3.0",
+    .version = "2.5.0",
     .fingerprint = 0x862655b258fc0b50,
+    .minimum_zig_version = "0.14.0",
     .paths = .{
         "build.zig",
         "build.zig.zon",
         "src",
+        "third_party",
+        "LICENSE",
     },
 }

@@ -22,13 +22,31 @@ pub fn short_name(symbol: []const u8) []const u8 {
     return last;
 }
 
+pub const SYM_DEF_JOIN =
+    \\    JOIN defn_enclosing_ranges sym_def ON sym_def.symbol_id = gs.id
+    \\    JOIN documents def_d ON sym_def.document_id = def_d.id
+;
+
+pub fn section(title: []const u8, lines: []const []const u8, preface: ?[]const u8) SectionResult {
+    if (lines.len == 0) {
+        const none_lines = &[_][]const u8{"(none)"};
+        return .{ .title = title, .lines = none_lines, .preface = null };
+    }
+    return .{ .title = title, .lines = lines, .preface = preface };
+}
+
 pub fn is_test_path(path: []const u8) bool {
-    if (std.mem.indexOf(u8, path, "test") != null) return true;
+    if (std.mem.indexOf(u8, path, "tests/") != null or std.mem.indexOf(u8, path, "/tests/") != null) return true;
+    if (std.mem.indexOf(u8, path, "test/") != null or std.mem.indexOf(u8, path, "/test/") != null) return true;
     if (std.mem.indexOf(u8, path, "__tests__") != null) return true;
-    if (std.mem.endsWith(u8, path, ".test.ts") or std.mem.endsWith(u8, path, ".test.js")) return true;
-    if (std.mem.endsWith(u8, path, ".spec.ts") or std.mem.endsWith(u8, path, ".spec.js")) return true;
-    if (std.mem.endsWith(u8, path, "_test.py") or std.mem.endsWith(u8, path, "_test.go")) return true;
-    return false;
+    if (std.mem.indexOf(u8, path, ".test.") != null or std.mem.indexOf(u8, path, ".spec.") != null) return true;
+    if (std.mem.endsWith(u8, path, "_test.py")) return true;
+    return std.mem.endsWith(u8, path, "conftest.py");
+}
+
+pub fn file_pair_noise(file1: []const u8, file2: []const u8, include_tests: bool) bool {
+    if (include_tests) return false;
+    return is_test_path(file1) or is_test_path(file2);
 }
 
 pub fn analyze_noise(path: []const u8, symbol: []const u8, include_tests: bool) bool {
@@ -67,11 +85,22 @@ pub fn cycle_path_noise(cycle_line: []const u8, include_tests: bool) bool {
 }
 
 pub fn stale_type_noise(path: []const u8, symbol: []const u8, consumers: usize) bool {
-    _ = path;
-    _ = symbol;
-    _ = consumers;
-    // Placeholder for stale type noise detection
-    return false;
+    if (is_component_props_type(symbol)) return true;
+    if (consumers > 0) return false;
+    const name = short_name(symbol);
+    if (name.len == 0 or std.mem.eql(u8, name, "(module)")) return false;
+    if (name[0] < 'A' or name[0] > 'Z') return false;
+    return std.mem.endsWith(u8, path, "config.py") or std.mem.endsWith(u8, path, "scope.py") or std.mem.endsWith(u8, path, "analyze/targets.py");
+}
+
+fn is_component_props_type(symbol: []const u8) bool {
+    const name = short_name(symbol);
+    if (name.len == 0 or !std.mem.endsWith(u8, name, "Props")) return false;
+    const tail = blk: {
+        if (std.mem.lastIndexOf(u8, symbol, "/")) |i| break :blk symbol[i + 1 ..];
+        break :blk symbol;
+    };
+    return std.mem.indexOf(u8, tail, "#") != null;
 }
 
 pub const SectionResult = struct {
@@ -79,11 +108,3 @@ pub const SectionResult = struct {
     lines: []const []const u8,
     preface: ?[]const u8,
 };
-
-pub fn format_section(title: []const u8, lines: []const []const u8, preface: ?[]const u8) SectionResult {
-    if (lines.len == 0) {
-        const none_lines = &[_][]const u8{"(none)"};
-        return .{ .title = title, .lines = none_lines, .preface = null };
-    }
-    return .{ .title = title, .lines = lines, .preface = preface };
-}

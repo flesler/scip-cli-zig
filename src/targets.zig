@@ -4,16 +4,16 @@ pub fn looks_like_file_target(target: []const u8) bool {
     if (std.mem.indexOf(u8, target, "/") != null or std.mem.indexOf(u8, target, "\\") != null) {
         return true;
     }
-    
+
     const extensions = [_][]const u8{ ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py" };
     const target_lower = std.ascii.toLower(target);
-    
+
     for (extensions) |ext| {
         if (target_lower.len >= ext.len and std.mem.eql(u8, target_lower[target_lower.len - ext.len ..], ext)) {
             return true;
         }
     }
-    
+
     return false;
 }
 

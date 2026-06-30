@@ -159,7 +159,7 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
                     allocator.free(lines_owned);
                 }
 
-                const first_line = if (lines_owned.len > 0) std.mem.trim(u8, lines_owned[0], " \t") else "";
+                const first_line = if (lines_owned.len > 0) std.mem.trimEnd(u8, lines_owned[0], " \t\r\n") else "";
                 const line_range = try output.format_line_range(allocator, start_usize, end_usize, ":");
                 defer allocator.free(line_range);
 

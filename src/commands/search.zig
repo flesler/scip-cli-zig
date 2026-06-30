@@ -5,12 +5,14 @@ const queries = @import("../queries.zig");
 const output = @import("../output.zig");
 const paths = @import("../paths.zig");
 const symbols = @import("../symbols.zig");
+const source = @import("../source.zig");
 
 pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
     var path_arg: ?[]const u8 = null;
     var limit: usize = 10;
     var names_only = false;
     var paths_only = false;
+    var kind_filter: ?symbols.SymbolKind = null;
     var patterns: std.ArrayList([]const u8) = .empty;
     defer {
         for (patterns.items) |p| allocator.free(p);
@@ -43,6 +45,17 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
             names_only = true;
         } else if (std.mem.eql(u8, arg, "--paths-only")) {
             paths_only = true;
+        } else if (std.mem.eql(u8, arg, "--kind")) {
+            if (i + 1 < args.len) {
+                i += 1;
+                kind_filter = symbols.SymbolKind.parseFilter(args[i]) orelse {
+                    std.debug.print("Error: invalid --kind '{s}'\n", .{args[i]});
+                    std.process.exit(2);
+                };
+            } else {
+                std.debug.print("Error: --kind requires a value\n", .{});
+                std.process.exit(1);
+            }
         } else {
             // Positional argument: pattern
             try patterns.append(allocator, try allocator.dupe(u8, arg));
@@ -75,7 +88,7 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
     }
 
     for (patterns.items) |pattern| {
-        const resolved = try queries.resolve_symbol(allocator, sess.db, pattern, null, limit + 1, path_scope);
+        const resolved = try queries.resolve_symbol(allocator, sess.db, pattern, kind_filter, limit + 1, path_scope);
         defer {
             for (resolved) |r| {
                 allocator.free(r.symbol);
@@ -87,12 +100,15 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
         const trimmed = if (resolved.len > limit) resolved[0..limit] else resolved;
 
         for (trimmed) |sym| {
-            const loc = try queries.get_def_location(allocator, sess.db, sym.id);
-            const file_path = if (loc) |l| try allocator.dupe(u8, l.relative_path) else try allocator.dupe(u8, "?");
-            
+            const loc = try source.resolve_def_location(allocator, sess.db, sess.project_root, sym.id, sym.symbol);
+            const file_path = if (loc) |l| try allocator.dupe(u8, l.relative_path) else blk: {
+                const doc_path = try queries.resolve_document_path(allocator, sess.db, sym.symbol);
+                break :blk if (doc_path) |p| p else try allocator.dupe(u8, "?");
+            };
+
             const kind = symbols.infer_kind(sym.symbol);
             const kind_str = try allocator.dupe(u8, @tagName(kind));
-            
+
             const name = try allocator.dupe(u8, symbols.extract_leaf_name(sym.symbol));
 
             try all_results.append(allocator, .{
@@ -101,7 +117,7 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
                 .kind = kind_str,
                 .name = name,
             });
-            
+
             // Free the DefLocation's relative_path
             if (loc) |l| {
                 allocator.free(l.relative_path);
@@ -138,10 +154,10 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
             }
         }.lessThan);
 
-    for (sorted_paths.items) |path| {
-        output.print(io, "{s}\n", .{path});
-    }
-    return;
+        for (sorted_paths.items) |path| {
+            output.print(io, "{s}\n", .{path});
+        }
+        return;
     }
 
     if (names_only) {
@@ -153,9 +169,9 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
 
     for (all_results.items) |r| {
         if (r.line) |line| {
-            output.print(io, "{s}:{d} {s} {s}\n", .{r.file_path, line + 1, r.kind, r.name});
+            output.print(io, "{s}:{d} {s} {s}\n", .{ r.file_path, line + 1, r.kind, r.name });
         } else {
-            output.print(io, "{s}:? {s} {s}\n", .{r.file_path, r.kind, r.name});
+            output.print(io, "{s}:? {s} {s}\n", .{ r.file_path, r.kind, r.name });
         }
     }
 }

@@ -27,13 +27,13 @@ pub fn format_db_size(allocator: std.mem.Allocator, db_path: []const u8) ![]cons
     const db_path_z = try allocator.allocSentinel(u8, db_path.len, 0);
     @memcpy(db_path_z[0..db_path.len], db_path);
     defer allocator.free(db_path_z);
-    
+
     var stat: c.struct_stat = undefined;
     if (c.stat(db_path_z.ptr, &stat) != 0) {
         return try allocator.dupe(u8, "unknown");
     }
     const nbytes = @as(usize, @intCast(stat.st_size));
-    
+
     if (nbytes < 1024) {
         return std.fmt.allocPrint(allocator, "{d} B", .{nbytes});
     }
@@ -46,7 +46,7 @@ pub fn format_db_size(allocator: std.mem.Allocator, db_path: []const u8) ![]cons
 pub fn log_index_complete(allocator: std.mem.Allocator, db_path: []const u8, lang: []const u8, projects: ?usize, skipped: usize) !void {
     const size = try format_db_size(allocator, db_path);
     defer allocator.free(size);
-    
+
     if (projects) |p| {
         if (p > 1) {
             if (skipped > 0) {
@@ -98,62 +98,62 @@ pub fn indexer_env(allocator: std.mem.Allocator, project_root: ?[]const u8) ![]c
 pub fn typescript_projects(allocator: std.mem.Allocator, root: []const u8) ![][]const u8 {
     const settings = try config.load_project_config(allocator, root);
     const index_scope = try scope.load_index_scope(allocator, root);
-    
+
     if (index_scope) |idx_scope| {
         const discovered = try discover.discover_typescript_projects(allocator, root);
         defer {
             for (discovered) |d| allocator.free(d);
             allocator.free(discovered);
         }
-        
+
         const filtered = try scope.projects_matching_scope(allocator, discovered, idx_scope.paths);
         if (filtered.len == 0) {
             return error.NoProjectsInScope;
         }
         return filtered;
     }
-    
+
     if (settings.index_roots.len > 0) {
         const configured = try config.resolve_index_roots(allocator, root, settings);
-        
+
         if (settings.only_index_roots) {
             if (configured.len == 0) {
                 return error.NoIndexRoots;
             }
             return configured;
         }
-        
+
         const discovered = try discover.discover_typescript_projects(allocator, root);
         defer {
             for (discovered) |d| allocator.free(d);
             allocator.free(discovered);
         }
-        
+
         // Merge discovered and configured
         var merged = std.StringHashMap(void).init(allocator);
         defer merged.deinit();
-        
+
         for (discovered) |d| {
             try merged.put(d, {});
         }
         for (configured) |cfg| {
             try merged.put(cfg, {});
         }
-        
+
         var result: std.ArrayList([]const u8) = .empty;
         errdefer {
             for (result.items) |r| allocator.free(r);
             result.deinit(allocator);
         }
-        
+
         var iter = merged.iterator();
         while (iter.next()) |entry| {
             try result.append(allocator, try allocator.dupe(u8, entry.key_ptr.*));
         }
-        
+
         return result.toOwnedSlice(allocator);
     }
-    
+
     return discover.discover_typescript_projects(allocator, root);
 }
 
@@ -161,11 +161,11 @@ pub const SubprocessResult = struct {
     exit_code: i32,
     stdout: []const u8,
     stderr: []const u8,
-    
+
     pub fn success(self: SubprocessResult) bool {
         return self.exit_code == 0;
     }
-    
+
     pub fn deinit(self: *SubprocessResult, allocator: std.mem.Allocator) void {
         allocator.free(self.stdout);
         allocator.free(self.stderr);
@@ -176,19 +176,19 @@ fn run_subprocess(allocator: std.mem.Allocator, argv: []const []const u8, cwd: [
     // Build command string with proper escaping
     var cmd: std.ArrayList(u8) = .empty;
     defer cmd.deinit(allocator);
-    
+
     // Add cd to cwd
     try cmd.appendSlice(allocator, "cd ");
     try cmd.appendSlice(allocator, cwd);
     try cmd.appendSlice(allocator, " && ");
-    
+
     // Set NODE_OPTIONS if provided
     if (node_options) |opts| {
         try cmd.appendSlice(allocator, "NODE_OPTIONS=\"");
         try cmd.appendSlice(allocator, opts);
         try cmd.appendSlice(allocator, "\" ");
     }
-    
+
     // Add command and args
     for (argv, 0..) |arg, i| {
         if (i > 0) try cmd.appendSlice(allocator, " ");
@@ -201,36 +201,36 @@ fn run_subprocess(allocator: std.mem.Allocator, argv: []const []const u8, cwd: [
             try cmd.appendSlice(allocator, arg);
         }
     }
-    
+
     // Create temp files for stdout/stderr
     const stdout_path = try std.fmt.allocPrint(allocator, "/tmp/scip-cli-stdout-{d}", .{c.getpid()});
     defer allocator.free(stdout_path);
     const stderr_path = try std.fmt.allocPrint(allocator, "/tmp/scip-cli-stderr-{d}", .{c.getpid()});
     defer allocator.free(stderr_path);
-    
+
     // Add redirects
     try cmd.appendSlice(allocator, " > ");
     try cmd.appendSlice(allocator, stdout_path);
     try cmd.appendSlice(allocator, " 2> ");
     try cmd.appendSlice(allocator, stderr_path);
-    
+
     // Null-terminate for C
     const cmd_z = try allocator.allocSentinel(u8, cmd.items.len, 0);
     @memcpy(cmd_z[0..cmd.items.len], cmd.items);
     defer allocator.free(cmd_z);
-    
+
     // Execute
     const exit_code = c.system(cmd_z.ptr);
-    
+
     // Read stdout
     const stdout_content = read_file_or_empty(allocator, stdout_path);
-    // Read stderr  
+    // Read stderr
     const stderr_content = read_file_or_empty(allocator, stderr_path);
-    
+
     // Cleanup temp files
     _ = c.unlink(stdout_path.ptr);
     _ = c.unlink(stderr_path.ptr);
-    
+
     return .{
         .exit_code = @intCast(exit_code),
         .stdout = stdout_content,
@@ -242,24 +242,24 @@ fn read_file_or_empty(allocator: std.mem.Allocator, path: []const u8) []const u8
     const path_z = allocator.allocSentinel(u8, path.len, 0) catch return "";
     @memcpy(path_z[0..path.len], path);
     defer allocator.free(path_z);
-    
+
     const file = c.fopen(path_z.ptr, "r") orelse return "";
     defer _ = c.fclose(file);
-    
+
     // Get file size
     _ = c.fseek(file, 0, c.SEEK_END);
     const size = c.ftell(file);
     _ = c.fseek(file, 0, c.SEEK_SET);
-    
+
     if (size <= 0) return "";
-    
+
     const buf = allocator.alloc(u8, @intCast(size)) catch return "";
     const read = c.fread(buf.ptr, 1, @intCast(size), file);
     if (read != @as(usize, @intCast(size))) {
         allocator.free(buf);
         return "";
     }
-    
+
     return buf;
 }
 
@@ -267,20 +267,20 @@ fn run_with_fallback(allocator: std.mem.Allocator, binary: []const u8, npx_packa
     // Try binary first
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(allocator);
-    
+
     try argv.append(allocator, binary);
     for (args) |arg| {
         try argv.append(allocator, arg);
     }
-    
+
     const result = run_subprocess(allocator, argv.items, cwd, node_options) catch {
         // Fallback to npx
         debug.debug_log("Tool not found, trying npx...", .{});
-        
+
         argv.clearRetainingCapacity();
         try argv.append(allocator, "npx");
         try argv.append(allocator, "-y");
-        
+
         if (npx_version) |ver| {
             const spec = try std.fmt.allocPrint(allocator, "{s}@~{s}", .{ npx_package, ver });
             defer allocator.free(spec);
@@ -288,22 +288,22 @@ fn run_with_fallback(allocator: std.mem.Allocator, binary: []const u8, npx_packa
         } else {
             try argv.append(allocator, npx_package);
         }
-        
+
         for (args) |arg| {
             try argv.append(allocator, arg);
         }
-        
+
         return run_subprocess(allocator, argv.items, cwd, node_options);
     };
-    
+
     // Check if binary not found and we should try npx
     if (result.exit_code == 127 or std.mem.indexOf(u8, result.stderr, "not found") != null) {
         debug.debug_log("Tool not found, trying npx...", .{});
-        
+
         argv.clearRetainingCapacity();
         try argv.append(allocator, "npx");
         try argv.append(allocator, "-y");
-        
+
         if (npx_version) |ver| {
             const spec = try std.fmt.allocPrint(allocator, "{s}@~{s}", .{ npx_package, ver });
             defer allocator.free(spec);
@@ -311,38 +311,38 @@ fn run_with_fallback(allocator: std.mem.Allocator, binary: []const u8, npx_packa
         } else {
             try argv.append(allocator, npx_package);
         }
-        
+
         for (args) |arg| {
             try argv.append(allocator, arg);
         }
-        
+
         allocator.free(result.stdout);
         allocator.free(result.stderr);
-        
+
         return run_subprocess(allocator, argv.items, cwd, node_options);
     }
-    
+
     return result;
 }
 
 fn convert_scip_to_db(allocator: std.mem.Allocator, scip_path: []const u8, db_path: []const u8) !void {
     const scip_binary = try scip_tool.ensure_scip_binary(allocator);
-    
-    const argv = [_][]const u8{ scip_binary, "expt-convert", scip_path, "--output", std.fs.path.basename(db_path) };
+
+    const argv = [_][]const u8{ scip_binary, "expt-convert", std.fs.path.basename(scip_path), "--output", std.fs.path.basename(db_path) };
     var result = try run_subprocess(allocator, &argv, std.fs.path.dirname(db_path) orelse ".", null);
     defer result.deinit(allocator);
-    
+
     if (!result.success()) {
         return error.ConvertFailed;
     }
-    
+
     try postprocess_index(allocator, db_path);
 }
 
 fn postprocess_index(allocator: std.mem.Allocator, db_path: []const u8) !void {
     var db = try sql.Db.open(db_path);
     defer db.close();
-    
+
     try trim_unused_columns(&db);
     try trim_mentions_to_known_symbols(allocator, &db);
     try trim_defn_to_known_symbols(allocator, &db);
@@ -358,7 +358,7 @@ fn trim_unused_columns(db: *sql.Db) !void {
     try db.debug_execute("INSERT INTO documents_new SELECT id, relative_path FROM documents");
     try db.debug_execute("DROP TABLE documents");
     try db.debug_execute("ALTER TABLE documents_new RENAME TO documents");
-    
+
     const exclude = symbols.sql_exclude_variable_symbols("symbol");
     const create_sql = try std.fmt.allocPrint(std.heap.page_allocator,
         \\CREATE TABLE global_symbols_new (
@@ -369,16 +369,16 @@ fn trim_unused_columns(db: *sql.Db) !void {
         \\)
     , .{});
     defer std.heap.page_allocator.free(create_sql);
-    
+
     try db.debug_execute(create_sql);
-    
+
     const insert_sql = try std.fmt.allocPrint(std.heap.page_allocator,
         \\INSERT INTO global_symbols_new
         \\SELECT id, symbol, display_name, kind FROM global_symbols
         \\WHERE {s}
     , .{exclude});
     defer std.heap.page_allocator.free(insert_sql);
-    
+
     try db.debug_execute(insert_sql);
     try db.debug_execute("DROP TABLE global_symbols");
     try db.debug_execute("ALTER TABLE global_symbols_new RENAME TO global_symbols");
@@ -388,9 +388,9 @@ fn trim_mentions_to_known_symbols(allocator: std.mem.Allocator, db: *sql.Db) !vo
     // Check if mentions table exists
     const check_sql = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mentions' LIMIT 1";
     const exists = db.query_single(allocator, check_sql) catch null;
-    
+
     if (exists == null) return;
-    
+
     try db.debug_execute(
         \\CREATE TABLE mentions_new (
         \\    chunk_id INTEGER NOT NULL,
@@ -412,9 +412,9 @@ fn trim_mentions_to_known_symbols(allocator: std.mem.Allocator, db: *sql.Db) !vo
 fn trim_defn_to_known_symbols(allocator: std.mem.Allocator, db: *sql.Db) !void {
     const check_sql = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='defn_enclosing_ranges' LIMIT 1";
     const exists = db.query_single(allocator, check_sql) catch null;
-    
+
     if (exists == null) return;
-    
+
     try db.debug_execute(
         \\CREATE TABLE defn_enclosing_ranges_new (
         \\    id INTEGER PRIMARY KEY,
@@ -447,49 +447,49 @@ pub fn index_workers() usize {
 
 fn index_one_ts_project(allocator: std.mem.Allocator, root: []const u8, proj: []const u8, work_dir: []const u8, node_options: ?[]const u8) !struct { label: []const u8, db_path: ?[]const u8, error_msg: ?[]const u8 } {
     try cache.mkdir_p(allocator, work_dir);
-    
+
     const label = if (std.mem.eql(u8, proj, ".")) try allocator.dupe(u8, ".") else try allocator.dupe(u8, proj);
     const part_scip = try std.fs.path.join(allocator, &.{ work_dir, "index.scip" });
     defer allocator.free(part_scip);
-    
+
     var args: std.ArrayList([]const u8) = .empty;
     defer args.deinit(allocator);
-    
+
     try args.append(allocator, "index");
     try args.append(allocator, "--output");
     try args.append(allocator, part_scip);
-    
+
     const tsconfig_path = try std.fs.path.join(allocator, &.{ root, "tsconfig.json" });
     defer allocator.free(tsconfig_path);
-    
+
     const tsconfig_path_z = try allocator.allocSentinel(u8, tsconfig_path.len, 0);
     @memcpy(tsconfig_path_z[0..tsconfig_path.len], tsconfig_path);
     defer allocator.free(tsconfig_path_z);
-    
+
     if (c.access(tsconfig_path_z.ptr, c.F_OK) == 0) {
         try args.append(allocator, "--infer-tsconfig");
     }
-    
+
     try args.append(allocator, proj);
-    
+
     var result = run_with_fallback(allocator, "scip-typescript", "@sourcegraph/scip-typescript", root, args.items, node_options, SCIP_TYPESCRIPT_VERSION) catch {
         return .{ .label = label, .db_path = null, .error_msg = try allocator.dupe(u8, "indexing failed") };
     };
     defer result.deinit(allocator);
-    
+
     if (!result.success()) {
         return .{ .label = label, .db_path = null, .error_msg = try allocator.dupe(u8, "indexing failed") };
     }
-    
+
     const work_db = try std.fs.path.join(allocator, &.{ work_dir, "index.db" });
     try convert_scip_to_db(allocator, part_scip, work_db);
-    
+
     return .{ .label = label, .db_path = work_db, .error_msg = null };
 }
 
 pub fn get_db(allocator: std.mem.Allocator, project_root: ?[]const u8) !*sql.Db {
     const root = project_root orelse (try project.find_project_root(allocator, null)) orelse return error.ProjectNotFound;
-    
+
     if (try cache.find_db(allocator, root)) |db_path| {
         defer allocator.free(db_path);
         const db_ptr = try allocator.create(sql.Db);
@@ -497,19 +497,19 @@ pub fn get_db(allocator: std.mem.Allocator, project_root: ?[]const u8) !*sql.Db 
         db_ptr.configure_read_connection();
         return db_ptr;
     }
-    
+
     // Need to index
     const root_resolved = try project.find_project_root_and_language(allocator, project_root);
     if (root_resolved.root == null) return error.ProjectNotFound;
     if (root_resolved.lang == null) return error.NoSupportedLanguage;
     defer if (project_root == null) allocator.free(root_resolved.root.?);
-    
+
     const cache_dir = try cache.get_cache_dir(allocator, root_resolved.root.?);
     defer allocator.free(cache_dir);
-    
+
     // Acquire lock and index
     try cache.index_build_lock(allocator, cache_dir);
-    
+
     // Check again after acquiring lock
     if (try cache.find_db(allocator, root)) |db_path| {
         defer allocator.free(db_path);
@@ -518,18 +518,18 @@ pub fn get_db(allocator: std.mem.Allocator, project_root: ?[]const u8) !*sql.Db 
         db_ptr.configure_read_connection();
         return db_ptr;
     }
-    
+
     try cache.cleanup_in_progress_index(allocator, cache_dir);
-    
+
     _ = try index_project(allocator, root_resolved.root.?, root_resolved.lang.?, cache_dir, true, false);
     try cache.promote_next_index(allocator, cache_dir);
-    
+
     if (true) {
         const log_path = try cache.index_db_path(allocator, cache_dir, false);
         defer allocator.free(log_path);
         try log_index_complete(allocator, log_path, @tagName(root_resolved.lang.?), null, 0);
     }
-    
+
     const final_db_path = try cache.find_db(allocator, root) orelse return error.NoIndexAfterBuild;
     defer allocator.free(final_db_path);
     const db_ptr = try allocator.create(sql.Db);
@@ -542,46 +542,46 @@ pub fn index_project(allocator: std.mem.Allocator, root: []const u8, lang: proje
     try cache.mkdir_p(allocator, cache_dir);
     const root_resolved = try cache.realpath_alloc(allocator, root);
     defer allocator.free(root_resolved);
-    
+
     const env = try indexer_env(allocator, root_resolved);
     defer allocator.free(env);
-    
+
     if (lang == .typescript) {
         const projects = try typescript_projects(allocator, root_resolved);
         defer {
             for (projects) |p| allocator.free(p);
             allocator.free(projects);
         }
-        
+
         return try index_typescript(allocator, root_resolved, cache_dir, projects, env, replace);
     }
-    
+
     // Python or other languages
     // Create tmp directory using C interop
     try cache.mkdir_p(allocator, "tmp");
-    
+
     const index_scip = try std.fs.path.join(allocator, &.{ "tmp", "index.scip" });
     defer allocator.free(index_scip);
-    
+
     if (lang == .python) {
         const args = [_][]const u8{ "index", ".", "--output", index_scip };
         var result = try run_with_fallback(allocator, "scip-python", "@sourcegraph/scip-python", root_resolved, &args, env, SCIP_PYTHON_VERSION);
         defer result.deinit(allocator);
-        
+
         if (!result.success()) {
             return error.IndexingFailed;
         }
     } else {
         return error.UnsupportedLanguage;
     }
-    
+
     const out = try cache.index_db_path(allocator, cache_dir, replace);
     try convert_scip_to_db(allocator, index_scip, out);
-    
+
     if (log) {
         try log_index_complete(allocator, out, @tagName(lang), null, 0);
     }
-    
+
     return out;
 }
 
@@ -589,21 +589,21 @@ fn index_typescript(allocator: std.mem.Allocator, root: []const u8, cache_dir: [
     const output_db = try cache.index_db_path(allocator, cache_dir, replace);
     const workers = index_workers();
     const use_parallel = projects.len > 1 and workers > 1;
-    
+
     var part_dbs: std.ArrayList([]const u8) = .empty;
     defer {
         for (part_dbs.items) |p| allocator.free(p);
         part_dbs.deinit(allocator);
     }
-    
+
     var skipped: usize = 0;
     const total = projects.len;
     const show_progress = total > PROGRESS_LOG_MIN_PROJECTS;
-    
+
     if (show_progress and use_parallel) {
         std.debug.print("Indexing {d} TypeScript projects ({d} workers; merge is serial)...\n", .{ total, workers });
     }
-    
+
     if (use_parallel) {
         // Parallel indexing - for now, just run sequentially since Thread.Pool is gone in 0.17.0-dev
         // TODO: Implement proper parallel execution with std.Thread.spawn if needed
@@ -611,7 +611,7 @@ fn index_typescript(allocator: std.mem.Allocator, root: []const u8, cache_dir: [
         for (projects, 0..) |proj, idx| {
             const work_dir = try std.fmt.allocPrint(allocator, "tmp/part-{d}", .{idx + 1});
             defer allocator.free(work_dir);
-            
+
             const result = try index_one_ts_project(allocator, root, proj, work_dir, node_options);
             defer allocator.free(result.label);
             if (result.error_msg) |msg| {
@@ -631,39 +631,39 @@ fn index_typescript(allocator: std.mem.Allocator, root: []const u8, cache_dir: [
         for (projects, 0..) |proj, idx| {
             const label = if (std.mem.eql(u8, proj, ".")) try allocator.dupe(u8, ".") else try allocator.dupe(u8, proj);
             defer allocator.free(label);
-            
+
             if (show_progress) {
                 std.debug.print("Indexing {d}/{d}: {s}\n", .{ idx + 1, total, label });
             }
-            
+
             const work_dir = try std.fmt.allocPrint(allocator, "tmp/part-{d}", .{idx + 1});
             defer allocator.free(work_dir);
-            
+
             const result = try index_one_ts_project(allocator, root, proj, work_dir, node_options);
             defer allocator.free(result.label);
-            
+
             if (result.error_msg) |msg| {
                 defer allocator.free(msg);
                 skipped += 1;
                 std.debug.print("Warning: skipped {s}: {s}\n", .{ result.label, msg });
                 continue;
             }
-            
+
             if (result.db_path) |db_path| {
                 try part_dbs.append(allocator, db_path);
             }
         }
     }
-    
+
     if (part_dbs.items.len == 0) {
         return error.IndexingFailed;
     }
-    
+
     if (part_dbs.items.len == 1) {
         try cache.copy_file(allocator, part_dbs.items[0], output_db);
     } else {
         try merge.merge_sqlite_indexes(allocator, part_dbs.items, output_db);
     }
-    
+
     return output_db;
 }

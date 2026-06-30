@@ -58,10 +58,10 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
 
     // Check if target is a file or symbol
     const is_file = std.mem.endsWith(u8, target.?, ".ts") or
-                    std.mem.endsWith(u8, target.?, ".tsx") or
-                    std.mem.endsWith(u8, target.?, ".js") or
-                    std.mem.endsWith(u8, target.?, ".jsx") or
-                    std.mem.endsWith(u8, target.?, ".py");
+        std.mem.endsWith(u8, target.?, ".tsx") or
+        std.mem.endsWith(u8, target.?, ".js") or
+        std.mem.endsWith(u8, target.?, ".jsx") or
+        std.mem.endsWith(u8, target.?, ".py");
 
     var deps_list: std.ArrayList(Dep) = .empty;
     defer {
@@ -287,16 +287,15 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
     const trimmed = if (deps_list.items.len > limit) deps_list.items[0..limit] else deps_list.items;
 
     for (trimmed) |dep| {
-        const name = if (dep.display_name.len > 0) dep.display_name else blk: {
-            const leaf = symbols.extract_leaf_name(dep.symbol);
-            break :blk leaf;
-        };
-        defer if (dep.display_name.len == 0) allocator.free(name);
+        const name = if (dep.display_name.len > 0)
+            dep.display_name
+        else
+            symbols.extract_leaf_name(dep.symbol);
 
         if (dep.def_path) |p| {
             if (paths.path_in_scope(p, path_scope)) {
                 const line = if (dep.def_line) |l| l + 1 else 1;
-                output.print(io, "{s}:{d}  {s}\n", .{p, line, name});
+                output.print(io, "{s}:{d}  {s}\n", .{ p, line, name });
             }
         } else {
             output.print(io, "{s}\n", .{name});

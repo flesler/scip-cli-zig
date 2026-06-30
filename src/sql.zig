@@ -10,7 +10,7 @@ pub const Db = struct {
         const path_z = try std.heap.c_allocator.allocSentinel(u8, path.len, 0);
         @memcpy(path_z[0..path.len], path);
         defer std.heap.c_allocator.free(path_z);
-        
+
         const rc = c.sqlite3_open(path_z.ptr, &db);
         if (rc != c.SQLITE_OK) {
             return error.SqliteOpenFailed;
@@ -32,11 +32,11 @@ pub const Db = struct {
 
     pub fn debug_execute(self: *Db, sql: []const u8) !void {
         debug.debug_log("SQL: {s}", .{sql[0..@min(sql.len, 200)]});
-        
+
         const sql_z = try std.heap.c_allocator.allocSentinel(u8, sql.len, 0);
         @memcpy(sql_z[0..sql.len], sql);
         defer std.heap.c_allocator.free(sql_z);
-        
+
         const rc = c.sqlite3_exec(self.handle, sql_z.ptr, null, null, null);
         if (rc != c.SQLITE_OK) {
             return error.SqliteExecFailed;
@@ -69,6 +69,25 @@ pub const Db = struct {
         } else {
             return error.SqliteStepFailed;
         }
+    }
+
+    pub fn query_strings(self: *Db, allocator: std.mem.Allocator, sql_str: []const u8, params: []const []const u8) ![][]const u8 {
+        var stmt = try self.prepare(sql_str);
+        defer stmt.deinit();
+        for (params, 0..) |param, i| {
+            try stmt.bindText(@intCast(i + 1), param);
+        }
+
+        var rows: std.ArrayList([]const u8) = .empty;
+        errdefer {
+            for (rows.items) |row| allocator.free(row);
+            rows.deinit(allocator);
+        }
+
+        while (try stmt.step()) {
+            try rows.append(allocator, try allocator.dupe(u8, stmt.columnText(0)));
+        }
+        return try rows.toOwnedSlice(allocator);
     }
 
     pub fn prepare(self: *Db, sql_str: []const u8) !Stmt {
@@ -157,7 +176,7 @@ pub fn escape_like(allocator: std.mem.Allocator, s: []const u8) ![]const u8 {
 
 test "escape_like" {
     const allocator = std.testing.allocator;
-    
+
     const result1 = try escape_like(allocator, "hello");
     defer allocator.free(result1);
     try std.testing.expectEqualStrings("hello", result1);

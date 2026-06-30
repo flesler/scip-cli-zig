@@ -1,5 +1,6 @@
 const std = @import("std");
 const c = @import("c");
+const sql = @import("sql.zig");
 const symbols = @import("symbols.zig");
 
 pub const DEFAULT_MAX_DEF_LINES: usize = 80;
@@ -15,7 +16,7 @@ pub fn print(io: std.Io, comptime fmt: []const u8, args: anytype) void {
 pub fn ambiguous_label(allocator: std.mem.Allocator, sym_str: []const u8) ![]const u8 {
     if (std.mem.startsWith(u8, sym_str, "scip-")) {
         const leaf = symbols.extract_leaf_name(sym_str);
-        
+
         const rel_path = symbols.extract_file_path_from_symbol(sym_str);
         if (rel_path) |path| {
             return std.fmt.allocPrint(allocator, "{s} ({s})", .{ leaf, path });
@@ -43,6 +44,30 @@ pub fn warn_ambiguous(name: []const u8, matches_len: usize, context: []const u8)
     std.debug.print("Ambiguous {s} '{s}' ({d} matches). Using first match.\n", .{ context, name, matches_len });
 }
 
+pub fn warn_ambiguous_refs(allocator: std.mem.Allocator, db: *sql.Db, name: []const u8, matches: []const @import("queries.zig").SymbolResult) !void {
+    if (matches.len <= 1) return;
+    const queries = @import("queries.zig");
+
+    var parts: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (parts.items) |p| allocator.free(p);
+        parts.deinit(allocator);
+    }
+
+    for (matches) |sym| {
+        const label = try ambiguous_label(allocator, sym.symbol);
+        defer allocator.free(label);
+        const count = try queries.symbol_external_ref_count(db, sym.id);
+        const part = try std.fmt.allocPrint(allocator, "{s} ext_refs={d}", .{ label, count });
+        try parts.append(allocator, part);
+    }
+
+    const joined = try std.mem.join(allocator, "; ", parts.items);
+    defer allocator.free(joined);
+
+    std.debug.print("Ambiguous symbol '{s}' ({d} matches). Use --path to narrow. {s}\n", .{ name, matches.len, joined });
+}
+
 pub fn format_line_range(allocator: std.mem.Allocator, start_line: ?usize, end_line: ?usize, sep: []const u8) ![]const u8 {
     if (start_line != null and end_line != null) {
         return std.fmt.allocPrint(allocator, "{d}{s}{d}", .{ start_line.? + 1, sep, end_line.? + 1 });
@@ -65,7 +90,7 @@ pub fn resolve_max_def_lines(cli_value: ?usize) !usize {
     if (cli_value != null) {
         return cli_value.?;
     }
-    
+
     const getenv_result = c.getenv("SCIP_CLI_MAX_DEF_LINES");
     if (getenv_result) |env_ptr| {
         const env = std.mem.span(env_ptr);
@@ -73,7 +98,7 @@ pub fn resolve_max_def_lines(cli_value: ?usize) !usize {
             return error.InvalidMaxDefLines;
         };
     }
-    
+
     return DEFAULT_MAX_DEF_LINES;
 }
 
@@ -88,8 +113,11 @@ pub fn format_def_body(allocator: std.mem.Allocator, lines: ?[]const []const u8,
     if (ml == 0 and mc == 0) {
         var body: std.ArrayList(u8) = .empty;
         defer body.deinit(allocator);
-        for (lines.?) |line| {
+        for (lines.?, 0..) |line, idx| {
             try body.appendSlice(allocator, line);
+            if (idx + 1 < lines.?.len) {
+                try body.append(allocator, '\n');
+            }
         }
         if (line_numbers) {
             const numbered = try add_line_numbers(allocator, body.items, start_line);
@@ -100,9 +128,9 @@ pub fn format_def_body(allocator: std.mem.Allocator, lines: ?[]const []const u8,
 
     var selected: std.ArrayList([]const u8) = .empty;
     defer selected.deinit(allocator);
-    
+
     var current_start = start_line;
-    
+
     if (offset > 0 and offset < lines.?.len) {
         for (lines.?[offset..]) |line| {
             try selected.append(allocator, line);
@@ -123,7 +151,7 @@ pub fn format_def_body(allocator: std.mem.Allocator, lines: ?[]const []const u8,
 
     var body: std.ArrayList(u8) = .empty;
     defer body.deinit(allocator);
-    
+
     for (selected.items, 0..) |line, idx| {
         try body.appendSlice(allocator, line);
         if (idx < selected.items.len - 1) {
@@ -150,7 +178,7 @@ pub fn format_def_body(allocator: std.mem.Allocator, lines: ?[]const []const u8,
 fn add_line_numbers(allocator: std.mem.Allocator, body: []const u8, start_line: usize) ![]const u8 {
     var result: std.ArrayList(u8) = .empty;
     defer result.deinit(allocator);
-    
+
     var lines = std.mem.splitScalar(u8, body, '\n');
     var i: usize = 0;
     while (lines.next()) |line| : (i += 1) {
@@ -159,14 +187,14 @@ fn add_line_numbers(allocator: std.mem.Allocator, body: []const u8, start_line: 
         defer allocator.free(formatted);
         try result.appendSlice(allocator, formatted);
     }
-    
+
     return result.toOwnedSlice(allocator);
 }
 
 pub fn print_def_truncation_notice(io: std.Io, query_name: []const u8, body_offset: usize, lines_shown: usize, def_body_lines: usize) void {
     const next_offset = body_offset + lines_shown;
     if (next_offset >= def_body_lines) return;
-    
+
     const at_line = body_offset + lines_shown;
     print(io, "Warning: truncated at line {d}/{d} of definition. Continue: code --offset {d} {s}\n", .{ at_line, def_body_lines, next_offset, query_name });
 }

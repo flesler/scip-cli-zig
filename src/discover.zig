@@ -48,16 +48,17 @@ fn tsconfig_project_root(allocator: std.mem.Allocator, path: []const u8) bool {
     };
 
     const basename = std.fs.path.basename(path);
-    
-    if (std.mem.startsWith(u8, basename, "tsconfig.") and 
-        !std.mem.eql(u8, basename, "tsconfig.json")) {
+
+    if (std.mem.startsWith(u8, basename, "tsconfig.") and
+        !std.mem.eql(u8, basename, "tsconfig.json"))
+    {
         if (!obj.contains("include") and !obj.contains("files") and !obj.contains("references")) {
             return false;
         }
     }
 
-    return obj.contains("include") or obj.contains("files") or obj.contains("references") or 
-           std.mem.eql(u8, basename, "tsconfig.json");
+    return obj.contains("include") or obj.contains("files") or obj.contains("references") or
+        std.mem.eql(u8, basename, "tsconfig.json");
 }
 
 fn tsconfig_covers_subdirectories(allocator: std.mem.Allocator, tsconfig_path: []const u8) bool {
@@ -171,7 +172,7 @@ pub fn discover_typescript_projects(allocator: std.mem.Allocator, root: []const 
 
     const discovered = walk_tsconfig_projects(allocator, resolved_root) catch return try allocator.alloc([]const u8, 1);
     const deduped = try dedupe_nested(allocator, discovered);
-    
+
     if (deduped.len == 0) {
         var result = try allocator.alloc([]const u8, 1);
         result[0] = try allocator.dupe(u8, ".");

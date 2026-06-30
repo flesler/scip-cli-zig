@@ -89,15 +89,15 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
         if (std.mem.endsWith(u8, sym.symbol, "/")) {
             continue;
         }
-        
+
         const kind = symbols.infer_kind(sym.symbol);
         const kind_str = @tagName(kind);
-        
+
         const name = symbols.extract_leaf_name(sym.symbol);
 
         const line_range = try output.format_line_range(allocator, if (sym.start_line) |l| @as(usize, @intCast(l)) else null, if (sym.end_line) |l| @as(usize, @intCast(l)) else null, "-");
         defer allocator.free(line_range);
 
-        output.print(io, "{s} {s} {s}\n", .{line_range, kind_str, name});
+        output.print(io, "{s} {s} {s}\n", .{ line_range, kind_str, name });
     }
 }

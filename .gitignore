@@ -1,4 +1,8 @@
-# Virtual environments
+# Zig build
+.zig-cache/
+zig-out/
+
+# Virtual environments (test-cross / local tooling)
 venv/
 ENV/
 env/
@@ -17,15 +21,23 @@ Thumbs.db
 
 # Env/secrets
 .env
+.env.*
 
-.zig-cache/
+# Local caches / scratch
+.cache/
+tmp/
+dist/
 
-# Project specific
+# SQLite / SCIP index artifacts (local reindex, cross-test HOME dirs)
+*.db
+*.db-*
+
+# Cross-test harness output (stdout/stderr captures, fixture HOME trees)
+tests/cross/
+
+# Project-specific (local notes — not shipped)
 TODO.md
 dogfood.md
 
-# Local-only dev scripts (repo-specific smoke harnesses)
+# Local-only dev scripts
 scripts/deep-smoke.sh
-tmp/
-tests/cross/
-zig-out/

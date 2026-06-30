@@ -1,14 +1,12 @@
 const std = @import("std");
-const sql = @import("../sql.zig");
 const session = @import("../session.zig");
 const analyze = @import("../analyze.zig");
-const paths = @import("../paths.zig");
+const sections = @import("../analyze/sections.zig");
 
-pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
+pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
     var sess = try session.setup(allocator);
     defer sess.deinit(allocator);
 
-    var path_scope: ?[]const u8 = null;
     var limit: usize = 20;
     var include_tests = false;
     var priority: ?[]const u8 = null;
@@ -18,12 +16,8 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
     while (i < args.len) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "--path")) {
-            i += 1;
-            if (i >= args.len) {
-                std.debug.print("Error: --path requires a value\n", .{});
-                std.process.exit(1);
-            }
-            path_scope = try paths.normalize_path_scope(allocator, args[i], sess.project_root);
+            std.debug.print("Error: use analyze <path> for directory scope (not analyze --path)\n", .{});
+            std.process.exit(1);
         } else if (std.mem.eql(u8, arg, "--limit")) {
             i += 1;
             if (i >= args.len) {
@@ -42,24 +36,17 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
                 std.debug.print("Error: --priority requires a value\n", .{});
                 std.process.exit(1);
             }
-            priority = try allocator.dupe(u8, args[i]);
+            priority = args[i];
         } else {
-            target = try allocator.dupe(u8, arg);
+            target = args[i];
         }
         i += 1;
     }
-    defer if (priority) |p| allocator.free(p);
-    defer if (target) |t| allocator.free(t);
 
-    if (path_scope != null) {
-        std.debug.print("Error: use analyze <path> for directory scope (not analyze --path)\n", .{});
+    _ = sections.parse_priorities(allocator, priority) catch {
+        std.debug.print("Error: unknown analyze priority '{s}' (use high, medium, low or 1/2/3)\n", .{priority.?});
         std.process.exit(1);
-    }
+    };
 
-    if (target != null) {
-        std.debug.print("Note: directory/file/symbol targets not yet implemented in Zig port\n", .{});
-        std.debug.print("Running project-level analyze only.\n", .{});
-    }
-
-    try analyze.run_all(allocator, sess.db, limit, include_tests);
+    try analyze.run_all(allocator, io, sess.db, sess.project_root, limit, include_tests, priority, target, null);
 }

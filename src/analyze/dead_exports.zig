@@ -1,64 +1,72 @@
 const std = @import("std");
 const sql = @import("../sql.zig");
+const paths = @import("../paths.zig");
 const common = @import("common.zig");
+const live = @import("live.zig");
+const dead_rows = @import("dead_rows.zig");
 
-pub fn dead_exports(allocator: std.mem.Allocator, db: *sql.Db, limit: usize, include_tests: bool) !common.SectionResult {
-    const effective_limit = if (limit == 0) common.DEFAULT_LIMIT else limit;
+const DeadRow = dead_rows.DeadExportRow;
 
-    const sql_str =
-        \\SELECT
-        \\    d.relative_path,
-        \\    gs.symbol,
-        \\    gs.name,
-        \\    COUNT(DISTINCT CASE WHEN m.role != 1 THEN c.document_id END) as consumer_files,
-        \\    COUNT(DISTINCT CASE WHEN m.role != 1 AND c.document_id != d.id THEN c.document_id END) as external_files,
-        \\    SUM(CASE WHEN m.role = 0 THEN 1 ELSE 0 END) as def_count,
-        \\    SUM(CASE WHEN m.role != 0 THEN 1 ELSE 0 END) as ref_count
+pub fn run(
+    allocator: std.mem.Allocator,
+    db: *sql.Db,
+    limit: usize,
+    include_tests: bool,
+    scope: ?[]const u8,
+) ![]const []const u8 {
+    const scope_filter = try paths.path_filter_sql(allocator, db, scope, "def_d");
+    defer allocator.free(scope_filter.clause);
+
+    const sql_str = try std.fmt.allocPrint(allocator,
+        \\SELECT gs.id, gs.symbol, def_d.relative_path,
+        \\       sym_def.end_line - sym_def.start_line + 1 AS loc,
+        \\       def_d.id
         \\FROM global_symbols gs
-        \\JOIN defn_enclosing_ranges der ON der.symbol_id = gs.id
-        \\JOIN documents d ON der.document_id = d.id
-        \\LEFT JOIN mentions m ON m.symbol_id = gs.id
-        \\LEFT JOIN chunks c ON m.chunk_id = c.id
-        \\WHERE gs.symbol NOT LIKE '%()%'
-        \\  AND gs.symbol NOT LIKE '%(%)%'
-        \\  AND gs.symbol NOT LIKE '%/type/%'
-        \\  AND gs.symbol NOT LIKE '%/module/%'
-        \\GROUP BY gs.id
-        \\HAVING def_count > 0 AND ref_count = 0 AND external_files = 0
-        \\ORDER BY consumer_files DESC, d.relative_path, gs.symbol
+        \\{s}
+        \\WHERE NOT EXISTS (
+        \\    SELECT 1
+        \\    FROM mentions m
+        \\    JOIN chunks c ON m.chunk_id = c.id
+        \\    WHERE m.symbol_id = gs.id
+        \\      AND m.role != 1
+        \\      AND c.document_id != def_d.id
+        \\){s}
+        \\ORDER BY loc DESC, def_d.relative_path
         \\LIMIT ?
-    ;
+    , .{ common.SYM_DEF_JOIN, scope_filter.clause });
+    defer allocator.free(sql_str);
 
     var stmt = try db.prepare(sql_str);
     defer stmt.deinit();
 
-    try stmt.bindInt64(1, @intCast(effective_limit));
+    var param_idx: c_int = 1;
+    for (scope_filter.params) |param| {
+        try stmt.bindText(param_idx, param);
+        param_idx += 1;
+    }
+    try stmt.bindInt64(param_idx, @intCast(limit * 5));
 
-    var lines: std.ArrayList([]const u8) = .empty;
-    errdefer {
-        for (lines.items) |s| allocator.free(s);
-        lines.deinit(allocator);
+    var live_idx = try live.LiveIndex.init(allocator, db);
+    defer live_idx.deinit();
+
+    var owned: std.ArrayList(DeadRow) = .empty;
+    defer {
+        for (owned.items) |row| {
+            allocator.free(row.symbol);
+            allocator.free(row.path);
+        }
+        owned.deinit(allocator);
     }
 
     while (try stmt.step()) {
-        const rel_path = stmt.columnText(0);
-        const symbol = stmt.columnText(1);
-        const name = stmt.columnText(2);
-        const consumer_files = stmt.columnInt64(3);
-        const external_files = stmt.columnInt64(4);
-
-        if (!include_tests and common.analyze_noise(rel_path, symbol, include_tests)) {
-            continue;
-        }
-
-        const short = common.short_name(symbol);
-        const line = try std.fmt.allocPrint(
-            allocator,
-            "[{d} files, {d} ext] {s}: {s} ({s})",
-            .{ consumer_files, external_files, rel_path, short, name },
-        );
-        try lines.append(allocator, line);
+        try owned.append(allocator, .{
+            .symbol_id = stmt.columnInt64(0),
+            .symbol = try allocator.dupe(u8, stmt.columnText(1)),
+            .path = try allocator.dupe(u8, stmt.columnText(2)),
+            .loc = stmt.columnInt64(3),
+            .def_doc_id = stmt.columnInt64(4),
+        });
     }
 
-    return common.format_section("Dead exports", lines.items, null);
+    return try dead_rows.format_dead_export_rows(allocator, db, &live_idx, include_tests, limit, owned.items);
 }

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Git pre-commit hook (installed via: make setup → core.hooksPath=scripts/hooks).
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "${ROOT}"
+
+git diff --cached --check
+
+STAGED_ZIG="$(git diff --cached --name-only --diff-filter=ACM -- '*.zig' || true)"
+if [[ -n "${STAGED_ZIG}" ]]; then
+	while IFS= read -r f; do
+		[[ -n "${f}" ]] || continue
+		zig fmt "${f}"
+		git add "${f}"
+	done <<< "${STAGED_ZIG}"
+fi
+
+if git diff --cached --name-only | grep -qE '\.(zig)$|^build\.zig(\.zon)?$'; then
+	zig build test
+fi

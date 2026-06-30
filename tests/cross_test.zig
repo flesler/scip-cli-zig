@@ -85,8 +85,9 @@ const Session = struct {
         try cmd_parts.append(self.allocator, "cd");
         try cmd_parts.append(self.allocator, self.fixture_dir);
         try cmd_parts.append(self.allocator, "&&");
-        try cmd_parts.append(self.allocator, "HOME=");
-        try cmd_parts.append(self.allocator, self.home_dir);
+        const home_env = try std.fmt.allocPrint(self.allocator, "HOME={s}", .{self.home_dir});
+        defer self.allocator.free(home_env);
+        try cmd_parts.append(self.allocator, home_env);
         try cmd_parts.append(self.allocator, binary);
 
         for (args) |arg| {
@@ -130,6 +131,7 @@ const Session = struct {
         defer self.allocator.free(result.stdout);
         defer self.allocator.free(result.stderr);
         if (result.code != 0) {
+            std.debug.print("reindex failed ({s}) code={d} stderr={s}\n", .{ binary, result.code, result.stderr });
             return error.ReindexFailed;
         }
     }
@@ -156,20 +158,25 @@ fn normalize(allocator: std.mem.Allocator, s: []const u8) ![]const u8 {
 }
 
 fn resolvePythonCLI(allocator: std.mem.Allocator) ![]const u8 {
-    // Try sibling directory first
-    const sibling = try std.fs.path.join(allocator, &.{ "..", "scip-cli", ".venv", "bin", "scip-cli" });
+    const root = try repo_root(allocator);
+    defer allocator.free(root);
+
+    const sibling = try std.fs.path.join(allocator, &.{ root, "..", "scip-cli", ".venv", "bin", "scip-cli" });
     defer allocator.free(sibling);
     if (file_exists(sibling)) {
         return allocator.dupe(u8, sibling);
     }
 
-    // Try PATH via which
-    const which_cmd = "which scip-cli > tests/cross/which-output 2>&1";
+    const which_out = try std.fs.path.join(allocator, &.{ root, "tests", "cross", "which-output" });
+    defer allocator.free(which_out);
+
+    const which_cmd = try std.fmt.allocPrint(allocator, "which scip-cli > {s} 2>&1", .{which_out});
+    defer allocator.free(which_cmd);
     const which_cmd_z = try c_path_z(allocator, which_cmd);
     defer allocator.free(which_cmd_z);
     _ = c.system(which_cmd_z.ptr);
 
-    const which_output = read_file_alloc(allocator, "tests/cross/which-output") catch return error.PythonCLINotFound;
+    const which_output = read_file_alloc(allocator, which_out) catch return error.PythonCLINotFound;
     defer allocator.free(which_output);
 
     const trimmed = std.mem.trim(u8, which_output, " \t\r\n");
@@ -271,21 +278,57 @@ const parity_cases = [_]CompareCase{
     .{ .name = "deps_short_symbol", .args = &.{ "deps", "io", "--limit", "5" }, .compare_stdout = true },
     .{ .name = "deps_file", .args = &.{ "deps", UserFile, "--limit", "10" }, .compare_stdout = true },
     .{ .name = "deps_paths_only", .args = &.{ "deps", UserFile, "--paths-only", "--limit", "10" }, .compare_stdout = true },
+
+    .{ .name = "analyze_high", .args = &.{ "analyze", "--priority", "high", "--limit", "5" }, .compare_stdout = true },
+    .{ .name = "analyze_file", .args = &.{ "analyze", HelperFile, "--priority", "high", "--limit", "3" }, .compare_stdout = true },
+    .{ .name = "analyze_symbol", .args = &.{ "analyze", FnGreet, "--priority", "high", "--limit", "3" }, .compare_stdout = true },
 };
 
+fn repo_root(allocator: std.mem.Allocator) ![]const u8 {
+    var cwd_buf: [4096]u8 = undefined;
+    const cwd_ptr = c.getcwd(&cwd_buf, cwd_buf.len) orelse return error.GetCurrentDirFailed;
+    _ = cwd_ptr;
+    const cwd_len = std.mem.indexOfScalar(u8, &cwd_buf, 0) orelse cwd_buf.len;
+    var current = try allocator.dupe(u8, cwd_buf[0..cwd_len]);
+    errdefer allocator.free(current);
+
+    while (true) {
+        const build_path = try std.fs.path.join(allocator, &.{ current, "build.zig" });
+        const exists = file_exists(build_path);
+        allocator.free(build_path);
+        if (exists) return current;
+
+        const parent = std.fs.path.dirname(current) orelse {
+            allocator.free(current);
+            return error.NoRepoRoot;
+        };
+        if (std.mem.eql(u8, parent, current)) {
+            allocator.free(current);
+            return error.NoRepoRoot;
+        }
+        allocator.free(current);
+        current = try allocator.dupe(u8, parent);
+    }
+}
+
 fn setupFixture(allocator: std.mem.Allocator, tmp_base: []const u8, label: []const u8) !struct { fixture: []const u8, home: []const u8 } {
-    const fixture = try std.fs.path.join(allocator, &.{ tmp_base, label });
+    const root = try repo_root(allocator);
+    defer allocator.free(root);
+
+    const tmp_abs = try std.fs.path.join(allocator, &.{ root, tmp_base });
+    defer allocator.free(tmp_abs);
+
+    const fixture = try std.fs.path.join(allocator, &.{ tmp_abs, label });
     const home_label = try std.fmt.allocPrint(allocator, "{s}-home", .{label});
     defer allocator.free(home_label);
-    const home = try std.fs.path.join(allocator, &.{ tmp_base, home_label });
+    const home = try std.fs.path.join(allocator, &.{ tmp_abs, home_label });
 
     try mkdir_p(allocator, fixture);
     try mkdir_p(allocator, home);
 
-    const fixture_src = try std.fs.path.join(allocator, &.{ "tests", "fixtures", "typescript-project" });
+    const fixture_src = try std.fs.path.join(allocator, &.{ root, "tests", "fixtures", "typescript-project" });
     defer allocator.free(fixture_src);
 
-    // Copy fixture contents into the target dir
     const cp_cmd = try std.fmt.allocPrint(allocator, "cp -r {s}/* {s}/", .{ fixture_src, fixture });
     defer allocator.free(cp_cmd);
     const cp_cmd_z = try c_path_z(allocator, cp_cmd);
@@ -298,7 +341,10 @@ fn setupFixture(allocator: std.mem.Allocator, tmp_base: []const u8, label: []con
 test "cross-comparison version" {
     const allocator = testing.allocator;
 
-    const zig_binary = "./zig-out/bin/scip-cli";
+    const root = try repo_root(allocator);
+    defer allocator.free(root);
+    const zig_binary = try std.fs.path.join(allocator, &.{ root, "zig-out", "bin", "scip-cli" });
+    defer allocator.free(zig_binary);
     const python_binary = resolvePythonCLI(allocator) catch {
         std.debug.print("Python scip-cli not found, skipping cross-comparison tests\n", .{});
         return;
@@ -306,7 +352,9 @@ test "cross-comparison version" {
     defer allocator.free(python_binary);
 
     const tmp_base = "tests/cross";
-    try mkdir_p(allocator, tmp_base);
+    const tmp_abs = try std.fs.path.join(allocator, &.{ root, tmp_base });
+    defer allocator.free(tmp_abs);
+    try mkdir_p(allocator, tmp_abs);
 
     const py_setup = try setupFixture(allocator, tmp_base, "py-fixture");
     defer allocator.free(py_setup.fixture);
@@ -361,7 +409,10 @@ test "cross-comparison version" {
 test "cross-comparison parity cases" {
     const allocator = testing.allocator;
 
-    const zig_binary = "./zig-out/bin/scip-cli";
+    const root = try repo_root(allocator);
+    defer allocator.free(root);
+    const zig_binary = try std.fs.path.join(allocator, &.{ root, "zig-out", "bin", "scip-cli" });
+    defer allocator.free(zig_binary);
     const python_binary = resolvePythonCLI(allocator) catch {
         std.debug.print("Python scip-cli not found, skipping cross-comparison tests\n", .{});
         return;
@@ -369,7 +420,9 @@ test "cross-comparison parity cases" {
     defer allocator.free(python_binary);
 
     const tmp_base = "tests/cross";
-    try mkdir_p(allocator, tmp_base);
+    const tmp_abs = try std.fs.path.join(allocator, &.{ root, tmp_base });
+    defer allocator.free(tmp_abs);
+    try mkdir_p(allocator, tmp_abs);
 
     const py_setup = try setupFixture(allocator, tmp_base, "py-fixture");
     defer allocator.free(py_setup.fixture);
@@ -425,7 +478,10 @@ test "cross-comparison parity cases" {
 test "cross-comparison error cases" {
     const allocator = testing.allocator;
 
-    const zig_binary = "./zig-out/bin/scip-cli";
+    const root = try repo_root(allocator);
+    defer allocator.free(root);
+    const zig_binary = try std.fs.path.join(allocator, &.{ root, "zig-out", "bin", "scip-cli" });
+    defer allocator.free(zig_binary);
     const python_binary = resolvePythonCLI(allocator) catch {
         std.debug.print("Python scip-cli not found, skipping\n", .{});
         return;
@@ -433,7 +489,9 @@ test "cross-comparison error cases" {
     defer allocator.free(python_binary);
 
     const tmp_base = "tests/cross";
-    try mkdir_p(allocator, tmp_base);
+    const tmp_abs = try std.fs.path.join(allocator, &.{ root, tmp_base });
+    defer allocator.free(tmp_abs);
+    try mkdir_p(allocator, tmp_abs);
 
     const py_setup = try setupFixture(allocator, tmp_base, "py-fixture");
     defer allocator.free(py_setup.fixture);
