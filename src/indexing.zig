@@ -60,10 +60,7 @@ pub fn log_index_complete(allocator: std.mem.Allocator, db_path: []const u8, lan
     std.debug.print("Indexed {s} ({s}, {s})\n", .{ db_path, size, lang });
 }
 
-pub fn indexer_env(allocator: std.mem.Allocator, project_root: ?[]const u8) !std.process.Environ.Map {
-    var env = std.process.Environ.Map.init(allocator);
-    errdefer env.deinit();
-
+pub fn indexer_env(allocator: std.mem.Allocator, project_root: ?[]const u8) ![]const u8 {
     var heap_mb: []const u8 = undefined;
     var heap_mb_owned = false;
 
@@ -91,12 +88,11 @@ pub fn indexer_env(allocator: std.mem.Allocator, project_root: ?[]const u8) !std
     const node_options_str = if (node_options) |n| std.mem.span(n) else "";
     if (std.mem.indexOf(u8, node_options_str, flag) == null) {
         const new_options = try std.fmt.allocPrint(allocator, "{s} {s}", .{ node_options_str, flag });
-        defer allocator.free(new_options);
         const trimmed = std.mem.trim(u8, new_options, " ");
-        try env.put("NODE_OPTIONS", trimmed);
+        return try allocator.dupe(u8, trimmed);
     }
 
-    return env;
+    return try allocator.dupe(u8, node_options_str);
 }
 
 pub fn typescript_projects(allocator: std.mem.Allocator, root: []const u8) ![][]const u8 {
@@ -161,22 +157,113 @@ pub fn typescript_projects(allocator: std.mem.Allocator, root: []const u8) ![][]
     return discover.discover_typescript_projects(allocator, root);
 }
 
-fn run_subprocess(allocator: std.mem.Allocator, io: std.Io, argv: []const []const u8, cwd: []const u8, env: ?*const std.process.Environ.Map) !std.process.RunResult {
-    return std.process.run(allocator, io, .{
-        .argv = argv,
-        .cwd = .{ .path = cwd },
-        .environ_map = env,
-        .timeout = .{ .duration = .{ .raw = std.Io.Duration.fromSeconds(INDEX_TIMEOUT), .clock = .awake } },
-    }) catch |err| {
-        if (err == error.TimedOut) {
-            std.debug.print("Error: Command timed out after {d} seconds\n", .{INDEX_TIMEOUT});
-            return error.IndexingTimedOut;
+pub const SubprocessResult = struct {
+    exit_code: i32,
+    stdout: []const u8,
+    stderr: []const u8,
+    
+    pub fn term(self: SubprocessResult) struct { pub fn success(self2: @This()) bool { _ = self2; return self.exit_code == 0; } } {
+        return .{};
+    }
+    
+    pub fn deinit(self: *SubprocessResult, allocator: std.mem.Allocator) void {
+        allocator.free(self.stdout);
+        allocator.free(self.stderr);
+    }
+};
+
+fn run_subprocess(allocator: std.mem.Allocator, argv: []const []const u8, cwd: []const u8, node_options: ?[]const u8) !SubprocessResult {
+    // Build command string with proper escaping
+    var cmd: std.ArrayList(u8) = .empty;
+    defer cmd.deinit(allocator);
+    
+    // Add cd to cwd
+    try cmd.appendSlice(allocator, "cd ");
+    try cmd.appendSlice(allocator, cwd);
+    try cmd.appendSlice(allocator, " && ");
+    
+    // Set NODE_OPTIONS if provided
+    if (node_options) |opts| {
+        try cmd.appendSlice(allocator, "NODE_OPTIONS=\"");
+        try cmd.appendSlice(allocator, opts);
+        try cmd.appendSlice(allocator, "\" ");
+    }
+    
+    // Add command and args
+    for (argv, 0..) |arg, i| {
+        if (i > 0) try cmd.appendSlice(allocator, " ");
+        // Simple escaping: wrap in quotes if contains spaces
+        if (std.mem.indexOf(u8, arg, " ") != null) {
+            try cmd.appendSlice(allocator, "\"");
+            try cmd.appendSlice(allocator, arg);
+            try cmd.appendSlice(allocator, "\"");
+        } else {
+            try cmd.appendSlice(allocator, arg);
         }
-        return err;
+    }
+    
+    // Create temp files for stdout/stderr
+    const stdout_path = try std.fmt.allocPrint(allocator, "/tmp/scip-cli-stdout-{d}", .{c.getpid()});
+    defer allocator.free(stdout_path);
+    const stderr_path = try std.fmt.allocPrint(allocator, "/tmp/scip-cli-stderr-{d}", .{c.getpid()});
+    defer allocator.free(stderr_path);
+    
+    // Add redirects
+    try cmd.appendSlice(allocator, " > ");
+    try cmd.appendSlice(allocator, stdout_path);
+    try cmd.appendSlice(allocator, " 2> ");
+    try cmd.appendSlice(allocator, stderr_path);
+    
+    // Null-terminate for C
+    const cmd_z = try allocator.allocSentinel(u8, cmd.items.len, 0);
+    @memcpy(cmd_z[0..cmd.items.len], cmd.items);
+    defer allocator.free(cmd_z);
+    
+    // Execute
+    const exit_code = c.system(cmd_z.ptr);
+    
+    // Read stdout
+    const stdout_content = read_file_or_empty(allocator, stdout_path);
+    // Read stderr  
+    const stderr_content = read_file_or_empty(allocator, stderr_path);
+    
+    // Cleanup temp files
+    _ = c.unlink(stdout_path.ptr);
+    _ = c.unlink(stderr_path.ptr);
+    
+    return .{
+        .exit_code = @intCast(exit_code),
+        .stdout = stdout_content,
+        .stderr = stderr_content,
     };
 }
 
-fn run_with_fallback(allocator: std.mem.Allocator, io: std.Io, binary: []const u8, npx_package: []const u8, cwd: []const u8, args: []const []const u8, env: ?*const std.process.Environ.Map, npx_version: ?[]const u8) !std.process.RunResult {
+fn read_file_or_empty(allocator: std.mem.Allocator, path: []const u8) []const u8 {
+    const path_z = allocator.allocSentinel(u8, path.len, 0) catch return "";
+    @memcpy(path_z[0..path.len], path);
+    defer allocator.free(path_z);
+    
+    const file = c.fopen(path_z.ptr, "r") orelse return "";
+    defer _ = c.fclose(file);
+    
+    // Get file size
+    _ = c.fseek(file, 0, c.SEEK_END);
+    const size = c.ftell(file);
+    _ = c.fseek(file, 0, c.SEEK_SET);
+    
+    if (size <= 0) return "";
+    
+    const buf = allocator.alloc(u8, @intCast(size)) catch return "";
+    const read = c.fread(buf.ptr, 1, @intCast(size), file);
+    if (read != @as(usize, @intCast(size))) {
+        allocator.free(buf);
+        return "";
+    }
+    
+    return buf;
+}
+
+fn run_with_fallback(allocator: std.mem.Allocator, binary: []const u8, npx_package: []const u8, cwd: []const u8, args: []const []const u8, node_options: ?[]const u8, npx_version: ?[]const u8) !SubprocessResult {
     // Try binary first
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(allocator);
@@ -186,7 +273,7 @@ fn run_with_fallback(allocator: std.mem.Allocator, io: std.Io, binary: []const u
         try argv.append(allocator, arg);
     }
     
-    const result = run_subprocess(allocator, io, argv.items, cwd, env) catch {
+    const result = run_subprocess(allocator, argv.items, cwd, node_options) catch {
         // Fallback to npx
         debug.debug_log("Tool not found, trying npx...", .{});
         
@@ -206,8 +293,34 @@ fn run_with_fallback(allocator: std.mem.Allocator, io: std.Io, binary: []const u
             try argv.append(allocator, arg);
         }
         
-        return run_subprocess(allocator, io, argv.items, cwd, env);
+        return run_subprocess(allocator, argv.items, cwd, node_options);
     };
+    
+    // Check if binary not found and we should try npx
+    if (result.exit_code == 127 or std.mem.indexOf(u8, result.stderr, "not found") != null) {
+        debug.debug_log("Tool not found, trying npx...", .{});
+        
+        argv.clearRetainingCapacity();
+        try argv.append(allocator, "npx");
+        try argv.append(allocator, "-y");
+        
+        if (npx_version) |ver| {
+            const spec = try std.fmt.allocPrint(allocator, "{s}@~{s}", .{ npx_package, ver });
+            defer allocator.free(spec);
+            try argv.append(allocator, spec);
+        } else {
+            try argv.append(allocator, npx_package);
+        }
+        
+        for (args) |arg| {
+            try argv.append(allocator, arg);
+        }
+        
+        allocator.free(result.stdout);
+        allocator.free(result.stderr);
+        
+        return run_subprocess(allocator, argv.items, cwd, node_options);
+    }
     
     return result;
 }

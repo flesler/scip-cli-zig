@@ -1,10 +1,8 @@
 const std = @import("std");
 const sql = @import("../sql.zig");
 const session = @import("../session.zig");
-const queries = @import("../queries.zig");
-const output = @import("../output.zig");
+const analyze = @import("../analyze.zig");
 const paths = @import("../paths.zig");
-const symbols = @import("../symbols.zig");
 
 pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
     var sess = try session.setup(allocator, io);
@@ -53,11 +51,15 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
     defer if (priority) |p| allocator.free(p);
     defer if (target) |t| allocator.free(t);
 
-    // For now, just print a placeholder message
-    // Full analyze implementation would go here
-    std.debug.print("=== Analyze ===\n", .{});
-    std.debug.print("Analyze command not fully implemented yet.\n", .{});
-    std.debug.print("Target: {?s}\n", .{target});
-    std.debug.print("Limit: {d}\n", .{limit});
-    std.debug.print("Include tests: {}\n", .{include_tests});
+    if (path_scope != null) {
+        std.debug.print("Error: use analyze <path> for directory scope (not analyze --path)\n", .{});
+        std.process.exit(1);
+    }
+
+    if (target != null) {
+        std.debug.print("Note: directory/file/symbol targets not yet implemented in Zig port\n", .{});
+        std.debug.print("Running project-level analyze only.\n", .{});
+    }
+
+    try analyze.run_all(allocator, sess.db, limit, include_tests);
 }
