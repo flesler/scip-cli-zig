@@ -85,6 +85,8 @@ Git hooks (after `make setup`):
 | Format | `zig fmt` (auto-fix staged `.zig` files) |
 | Test | `zig build test` (when `.zig` / `build.zig` / `build.zig.zon` staged) |
 
+Hooks and `scripts/{test,publish}.sh` source `scripts/dev-env.sh`, which resets `$HOME` if cross-test isolation (`tests/cross/*-home`) leaked into your shell, and points `GIT_CONFIG_GLOBAL` at your real `~/.gitconfig` when needed.
+
 Release: `scripts/publish.sh patch` (or `minor` / `major`) — test, version bump (`src/version.zig` + `build.zig.zon`), tag, push, GitHub release + Linux binary, smoke-build from tag.
 
 **Cross-language parity:** `tests/cross_test.zig` runs the same commands against Python `scip-cli` and `zig-out/bin/scip-cli` on the shared `typescript-project` fixture.

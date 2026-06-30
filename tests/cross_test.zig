@@ -56,64 +56,48 @@ const Session = struct {
     python_binary: []const u8,
     zig_binary: []const u8,
     allocator: std.mem.Allocator,
-    test_id: u32,
+
+    /// Child env only — never shell `HOME=…` (bare assignment poisons persistent agent shells).
+    fn childEnviron(self: *const Session) !std.process.Environ.Map {
+        var map = try std.process.Environ.createMap(testing.environ, self.allocator);
+        errdefer map.deinit();
+        _ = map.swapRemove("HOME");
+        _ = map.swapRemove("SCIP_CLI_CACHE");
+        try map.put("HOME", self.home_dir);
+        const cache_root = try std.fmt.allocPrint(self.allocator, "{s}/.cache/scip-cli", .{self.home_dir});
+        defer self.allocator.free(cache_root);
+        try map.put("SCIP_CLI_CACHE", cache_root);
+        return map;
+    }
 
     fn run(self: *Session, binary: []const u8, args: []const []const u8) !CLIResult {
-        self.test_id += 1;
+        var environ_map = try self.childEnviron();
+        defer environ_map.deinit();
 
-        // Use absolute paths for temp files
-        var cwd_buf: [1024]u8 = undefined;
-        const cwd_ptr = c.getcwd(&cwd_buf, cwd_buf.len) orelse return error.GetCurrentDirFailed;
-        _ = cwd_ptr;
-        const cwd_len = std.mem.indexOfScalar(u8, &cwd_buf, 0) orelse cwd_buf.len;
-        const cwd_str = try self.allocator.dupe(u8, cwd_buf[0..cwd_len]);
-        defer self.allocator.free(cwd_str);
-
-        const stdout_rel = try std.fmt.allocPrint(self.allocator, "tests/cross/stdout-{d}", .{self.test_id});
-        defer self.allocator.free(stdout_rel);
-        const stderr_rel = try std.fmt.allocPrint(self.allocator, "tests/cross/stderr-{d}", .{self.test_id});
-        defer self.allocator.free(stderr_rel);
-
-        const stdout_file = try std.fs.path.join(self.allocator, &.{ cwd_str, stdout_rel });
-        defer self.allocator.free(stdout_file);
-        const stderr_file = try std.fs.path.join(self.allocator, &.{ cwd_str, stderr_rel });
-        defer self.allocator.free(stderr_file);
-
-        var cmd_parts: std.ArrayList([]const u8) = .empty;
-        defer cmd_parts.deinit(self.allocator);
-
-        try cmd_parts.append(self.allocator, "cd");
-        try cmd_parts.append(self.allocator, self.fixture_dir);
-        try cmd_parts.append(self.allocator, "&&");
-        const home_env = try std.fmt.allocPrint(self.allocator, "HOME={s}", .{self.home_dir});
-        defer self.allocator.free(home_env);
-        try cmd_parts.append(self.allocator, home_env);
-        try cmd_parts.append(self.allocator, binary);
-
+        var argv: std.ArrayList([]const u8) = .empty;
+        defer argv.deinit(self.allocator);
+        try argv.append(self.allocator, binary);
         for (args) |arg| {
-            try cmd_parts.append(self.allocator, arg);
+            try argv.append(self.allocator, arg);
         }
 
-        try cmd_parts.append(self.allocator, ">");
-        try cmd_parts.append(self.allocator, stdout_file);
-        try cmd_parts.append(self.allocator, "2>");
-        try cmd_parts.append(self.allocator, stderr_file);
+        const run_res = try std.process.run(self.allocator, testing.io, .{
+            .argv = argv.items,
+            .cwd = .{ .path = self.fixture_dir },
+            .environ_map = &environ_map,
+            .stdout_limit = .limited(16 * 1024 * 1024),
+            .stderr_limit = .limited(4 * 1024 * 1024),
+        });
 
-        const cmd = try std.mem.join(self.allocator, " ", cmd_parts.items);
-        defer self.allocator.free(cmd);
-
-        const cmd_z = try c_path_z(self.allocator, cmd);
-        defer self.allocator.free(cmd_z);
-
-        const exit_code = c.system(cmd_z.ptr);
-
-        const stdout = read_file_alloc(self.allocator, stdout_file) catch "";
-        const stderr = read_file_alloc(self.allocator, stderr_file) catch "";
+        const code: i32 = switch (run_res.term) {
+            .exited => |exit_code| @intCast(exit_code),
+            else => 1,
+        };
 
         return CLIResult{
-            .stdout = stdout,
-            .stderr = stderr,
-            .code = @intCast(@as(i32, @divTrunc(exit_code, 256))),
+            .stdout = run_res.stdout,
+            .stderr = run_res.stderr,
+            .code = code,
         };
     }
 
@@ -370,7 +354,6 @@ test "cross-comparison version" {
         .python_binary = python_binary,
         .zig_binary = zig_binary,
         .allocator = allocator,
-        .test_id = 0,
     };
 
     var zig_session = Session{
@@ -379,7 +362,6 @@ test "cross-comparison version" {
         .python_binary = python_binary,
         .zig_binary = zig_binary,
         .allocator = allocator,
-        .test_id = 1000,
     };
 
     py_session.reindex(python_binary) catch {
@@ -438,7 +420,6 @@ test "cross-comparison parity cases" {
         .python_binary = python_binary,
         .zig_binary = zig_binary,
         .allocator = allocator,
-        .test_id = 0,
     };
 
     var zig_session = Session{
@@ -447,7 +428,6 @@ test "cross-comparison parity cases" {
         .python_binary = python_binary,
         .zig_binary = zig_binary,
         .allocator = allocator,
-        .test_id = 1000,
     };
 
     py_session.reindex(python_binary) catch {
@@ -503,7 +483,6 @@ test "cross-comparison error cases" {
         .python_binary = python_binary,
         .zig_binary = zig_binary,
         .allocator = allocator,
-        .test_id = 0,
     };
 
     session.reindex(python_binary) catch {

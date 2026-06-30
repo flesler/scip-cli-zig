@@ -3,6 +3,8 @@
 # then smoke-test a clean build from the tag.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/dev-env.sh
+source "${ROOT}/scripts/dev-env.sh"
 cd "${ROOT}"
 
 BUMP="${1:-}"

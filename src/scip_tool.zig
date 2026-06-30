@@ -1,6 +1,7 @@
 const std = @import("std");
 const c = @import("c");
 const version = @import("version.zig");
+const cache = @import("cache.zig");
 
 pub const SCIP_RELEASES_API = "https://api.github.com/repos/scip-code/scip/releases";
 pub const SCIP_PINNED_MINOR = "0.8";
@@ -12,9 +13,9 @@ pub const MIN_SCIP_VERSION_PATCH: u32 = 0;
 pub const ScipVersion = struct { major: u32, minor: u32, patch: u32 };
 
 pub fn cached_scip_path(allocator: std.mem.Allocator) ![]const u8 {
-    const home_c = c.getenv("HOME") orelse return error.NoHomeDir;
-    const home = std.mem.span(home_c);
-    return std.fs.path.join(allocator, &.{ home, ".cache", "scip-cli", "bin", "scip" });
+    const base = try cache.cache_base(allocator);
+    defer allocator.free(base);
+    return std.fs.path.join(allocator, &.{ base, "bin", "scip" });
 }
 
 pub fn parse_scip_version(output: []const u8) ?ScipVersion {

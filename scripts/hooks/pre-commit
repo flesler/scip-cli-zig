@@ -2,6 +2,8 @@
 # Git pre-commit hook (installed via: make setup → core.hooksPath=scripts/hooks).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=scripts/dev-env.sh
+source "${ROOT}/scripts/dev-env.sh"
 cd "${ROOT}"
 
 git diff --cached --check

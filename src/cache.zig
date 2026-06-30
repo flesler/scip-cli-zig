@@ -83,13 +83,21 @@ pub fn project_cache_slug(allocator: std.mem.Allocator, project_root: []const u8
     return try std.fmt.allocPrint(allocator, "{s}-{s}", .{ slug.items, digest[0..6] });
 }
 
-pub fn get_cache_dir(allocator: std.mem.Allocator, project_root: []const u8) ![]const u8 {
+pub fn cache_base(allocator: std.mem.Allocator) ![]const u8 {
+    if (c.getenv("SCIP_CLI_CACHE")) |raw| {
+        return try allocator.dupe(u8, std.mem.span(raw));
+    }
     const home_c = c.getenv("HOME") orelse return error.NoHomeDir;
-    const home = std.mem.span(home_c);
+    return try std.fs.path.join(allocator, &.{ std.mem.span(home_c), ".cache", "scip-cli" });
+}
+
+pub fn get_cache_dir(allocator: std.mem.Allocator, project_root: []const u8) ![]const u8 {
+    const base = try cache_base(allocator);
+    defer allocator.free(base);
     const slug = try project_cache_slug(allocator, project_root);
     defer allocator.free(slug);
 
-    return try std.fs.path.join(allocator, &.{ home, ".cache", "scip-cli", "projects", slug });
+    return try std.fs.path.join(allocator, &.{ base, "projects", slug });
 }
 
 pub fn index_db_path(allocator: std.mem.Allocator, cache_dir: []const u8, replace: bool) ![]const u8 {

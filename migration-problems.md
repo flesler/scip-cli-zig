@@ -221,6 +221,12 @@
 - **Blindside:** `filesystem_dir_scope` used `std.fs.cwd().openDir` for analyze targets; 0.17 has no `cwd()` on `std.fs`. Fell back to SQL-only `indexed_dir_scope` (documents prefix match).
 - **Iterations:** 2+ (`trimRight` → `trimEnd` in same file).
 
+### 56. Cross-test `HOME` poisoned the persistent agent shell
+- **Symptom:** `echo ~` → `.../tests/cross/py-fixture-home`; `git config` / `gh` broke despite real `~/.gitconfig`.
+- **Cause:** Not Cursor magic — the path is `setupFixture(..., "py-fixture")` + `-home`. Prior agent debugging used multi-line shell with a **bare** `HOME=/path/to/py-fixture-home` line. In Cursor's **persistent** shell that assignment sticks for later commands. `zig build test-cross` via `c.system("cd … && HOME=… binary")` runs in a child shell and does **not** export to the parent; the leak is copy-paste / manual repro scripts, not the test binary.
+- **Fix:** Cross harness uses `std.process.run` + `environ_map` (Go `exec.Command` style) — no shell `HOME=`. `scripts/dev-env.sh` resets `HOME` when it contains `/tests/cross/`; `cache_base()` honors `SCIP_CLI_CACHE`.
+- **Lesson:** Never bare-assign `HOME=` in a persistent shell; use `env HOME=… cmd` or one-shot `( … )`. Hooks source `dev-env.sh`.
+
 ---
 
 ## Meta
