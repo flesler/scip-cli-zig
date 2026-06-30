@@ -25,7 +25,7 @@ pub const Session = struct {
     }
 };
 
-pub fn setup(allocator: std.mem.Allocator, io: std.Io) !Session {
+pub fn setup(allocator: std.mem.Allocator) !Session {
     const project_root = try project.find_project_root(allocator, null) orelse {
         std.debug.print("Error: Could not find project root\n", .{});
         return SessionError.ProjectNotFound;
@@ -36,7 +36,7 @@ pub fn setup(allocator: std.mem.Allocator, io: std.Io) !Session {
     _ = try config.load_project_config(allocator, project_root);
 
     // Get database via indexing.get_db (uses cache system)
-    const db = indexing.get_db(allocator, io, project_root) catch {
+    const db = indexing.get_db(allocator, project_root) catch {
         std.debug.print("Error: Could not open index database\n", .{});
         return SessionError.DatabaseError;
     };

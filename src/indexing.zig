@@ -162,8 +162,8 @@ pub const SubprocessResult = struct {
     stdout: []const u8,
     stderr: []const u8,
     
-    pub fn term(self: SubprocessResult) struct { pub fn success(self2: @This()) bool { _ = self2; return self.exit_code == 0; } } {
-        return .{};
+    pub fn success(self: SubprocessResult) bool {
+        return self.exit_code == 0;
     }
     
     pub fn deinit(self: *SubprocessResult, allocator: std.mem.Allocator) void {
@@ -325,13 +325,14 @@ fn run_with_fallback(allocator: std.mem.Allocator, binary: []const u8, npx_packa
     return result;
 }
 
-fn convert_scip_to_db(allocator: std.mem.Allocator, io: std.Io, scip_path: []const u8, db_path: []const u8) !void {
-    const scip_binary = try scip_tool.ensure_scip_binary(allocator, io);
+fn convert_scip_to_db(allocator: std.mem.Allocator, scip_path: []const u8, db_path: []const u8) !void {
+    const scip_binary = try scip_tool.ensure_scip_binary(allocator);
     
     const argv = [_][]const u8{ scip_binary, "expt-convert", scip_path, "--output", std.fs.path.basename(db_path) };
-    const result = try run_subprocess(allocator, io, &argv, std.fs.path.dirname(db_path) orelse ".", null);
+    var result = try run_subprocess(allocator, &argv, std.fs.path.dirname(db_path) orelse ".", null);
+    defer result.deinit(allocator);
     
-    if (!result.term.success()) {
+    if (!result.success()) {
         return error.ConvertFailed;
     }
     
@@ -444,7 +445,7 @@ pub fn index_workers() usize {
     return default_index_workers();
 }
 
-fn index_one_ts_project(allocator: std.mem.Allocator, io: std.Io, root: []const u8, proj: []const u8, work_dir: []const u8, env: *const std.process.Environ.Map) !struct { label: []const u8, db_path: ?[]const u8, error_msg: ?[]const u8 } {
+fn index_one_ts_project(allocator: std.mem.Allocator, root: []const u8, proj: []const u8, work_dir: []const u8, node_options: ?[]const u8) !struct { label: []const u8, db_path: ?[]const u8, error_msg: ?[]const u8 } {
     try cache.mkdir_p(allocator, work_dir);
     
     const label = if (std.mem.eql(u8, proj, ".")) try allocator.dupe(u8, ".") else try allocator.dupe(u8, proj);
@@ -471,21 +472,22 @@ fn index_one_ts_project(allocator: std.mem.Allocator, io: std.Io, root: []const 
     
     try args.append(allocator, proj);
     
-    const result = run_with_fallback(allocator, io, "scip-typescript", "@sourcegraph/scip-typescript", root, args.items, env, SCIP_TYPESCRIPT_VERSION) catch {
+    var result = run_with_fallback(allocator, "scip-typescript", "@sourcegraph/scip-typescript", root, args.items, node_options, SCIP_TYPESCRIPT_VERSION) catch {
         return .{ .label = label, .db_path = null, .error_msg = try allocator.dupe(u8, "indexing failed") };
     };
+    defer result.deinit(allocator);
     
-    if (!result.term.success()) {
+    if (!result.success()) {
         return .{ .label = label, .db_path = null, .error_msg = try allocator.dupe(u8, "indexing failed") };
     }
     
     const work_db = try std.fs.path.join(allocator, &.{ work_dir, "index.db" });
-    try convert_scip_to_db(allocator, io, part_scip, work_db);
+    try convert_scip_to_db(allocator, part_scip, work_db);
     
     return .{ .label = label, .db_path = work_db, .error_msg = null };
 }
 
-pub fn get_db(allocator: std.mem.Allocator, io: std.Io, project_root: ?[]const u8) !*sql.Db {
+pub fn get_db(allocator: std.mem.Allocator, project_root: ?[]const u8) !*sql.Db {
     const root = project_root orelse (try project.find_project_root(allocator, null)) orelse return error.ProjectNotFound;
     
     if (try cache.find_db(allocator, root)) |db_path| {
@@ -519,7 +521,7 @@ pub fn get_db(allocator: std.mem.Allocator, io: std.Io, project_root: ?[]const u
     
     try cache.cleanup_in_progress_index(allocator, cache_dir);
     
-    _ = try index_project(allocator, io, root_resolved.root.?, root_resolved.lang.?, cache_dir, true, false);
+    _ = try index_project(allocator, root_resolved.root.?, root_resolved.lang.?, cache_dir, true, false);
     try cache.promote_next_index(allocator, cache_dir);
     
     if (true) {
@@ -536,13 +538,13 @@ pub fn get_db(allocator: std.mem.Allocator, io: std.Io, project_root: ?[]const u
     return db_ptr;
 }
 
-pub fn index_project(allocator: std.mem.Allocator, io: std.Io, root: []const u8, lang: project.Language, cache_dir: []const u8, replace: bool, log: bool) ![]const u8 {
+pub fn index_project(allocator: std.mem.Allocator, root: []const u8, lang: project.Language, cache_dir: []const u8, replace: bool, log: bool) ![]const u8 {
     try cache.mkdir_p(allocator, cache_dir);
     const root_resolved = try cache.realpath_alloc(allocator, root);
     defer allocator.free(root_resolved);
     
-    var env = try indexer_env(allocator, root_resolved);
-    defer env.deinit();
+    const env = try indexer_env(allocator, root_resolved);
+    defer allocator.free(env);
     
     if (lang == .typescript) {
         const projects = try typescript_projects(allocator, root_resolved);
@@ -551,7 +553,7 @@ pub fn index_project(allocator: std.mem.Allocator, io: std.Io, root: []const u8,
             allocator.free(projects);
         }
         
-        return try index_typescript(allocator, io, root_resolved, cache_dir, projects, &env, replace);
+        return try index_typescript(allocator, root_resolved, cache_dir, projects, env, replace);
     }
     
     // Python or other languages
@@ -563,9 +565,10 @@ pub fn index_project(allocator: std.mem.Allocator, io: std.Io, root: []const u8,
     
     if (lang == .python) {
         const args = [_][]const u8{ "index", ".", "--output", index_scip };
-        const result = try run_with_fallback(allocator, io, "scip-python", "@sourcegraph/scip-python", root_resolved, &args, &env, SCIP_PYTHON_VERSION);
+        var result = try run_with_fallback(allocator, "scip-python", "@sourcegraph/scip-python", root_resolved, &args, env, SCIP_PYTHON_VERSION);
+        defer result.deinit(allocator);
         
-        if (!result.term.success()) {
+        if (!result.success()) {
             return error.IndexingFailed;
         }
     } else {
@@ -573,7 +576,7 @@ pub fn index_project(allocator: std.mem.Allocator, io: std.Io, root: []const u8,
     }
     
     const out = try cache.index_db_path(allocator, cache_dir, replace);
-    try convert_scip_to_db(allocator, io, index_scip, out);
+    try convert_scip_to_db(allocator, index_scip, out);
     
     if (log) {
         try log_index_complete(allocator, out, @tagName(lang), null, 0);
@@ -582,7 +585,7 @@ pub fn index_project(allocator: std.mem.Allocator, io: std.Io, root: []const u8,
     return out;
 }
 
-fn index_typescript(allocator: std.mem.Allocator, io: std.Io, root: []const u8, cache_dir: []const u8, projects: []const []const u8, env: *const std.process.Environ.Map, replace: bool) ![]const u8 {
+fn index_typescript(allocator: std.mem.Allocator, root: []const u8, cache_dir: []const u8, projects: []const []const u8, node_options: ?[]const u8, replace: bool) ![]const u8 {
     const output_db = try cache.index_db_path(allocator, cache_dir, replace);
     const workers = index_workers();
     const use_parallel = projects.len > 1 and workers > 1;
@@ -609,7 +612,7 @@ fn index_typescript(allocator: std.mem.Allocator, io: std.Io, root: []const u8, 
             const work_dir = try std.fmt.allocPrint(allocator, "tmp/part-{d}", .{idx + 1});
             defer allocator.free(work_dir);
             
-            const result = try index_one_ts_project(allocator, io, root, proj, work_dir, env);
+            const result = try index_one_ts_project(allocator, root, proj, work_dir, node_options);
             defer allocator.free(result.label);
             if (result.error_msg) |msg| {
                 defer allocator.free(msg);
@@ -636,7 +639,7 @@ fn index_typescript(allocator: std.mem.Allocator, io: std.Io, root: []const u8, 
             const work_dir = try std.fmt.allocPrint(allocator, "tmp/part-{d}", .{idx + 1});
             defer allocator.free(work_dir);
             
-            const result = try index_one_ts_project(allocator, io, root, proj, work_dir, env);
+            const result = try index_one_ts_project(allocator, root, proj, work_dir, node_options);
             defer allocator.free(result.label);
             
             if (result.error_msg) |msg| {

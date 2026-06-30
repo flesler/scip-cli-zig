@@ -7,7 +7,7 @@ const indexing = @import("../indexing.zig");
 const paths = @import("../paths.zig");
 const scope = @import("../scope.zig");
 
-pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
+pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const root_lang = try project.find_project_root_and_language(allocator, null);
     if (root_lang.root == null) {
         std.debug.print("Error: Could not find project root\n", .{});
@@ -83,7 +83,7 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
 
     try cache.cleanup_in_progress_index(allocator, cache_dir);
 
-    const result = indexing.index_project(allocator, io, root, lang, cache_dir, true, false) catch {
+    const result = indexing.index_project(allocator, root, lang, cache_dir, true, false) catch {
         try cache.cleanup_in_progress_index(allocator, cache_dir);
         std.debug.print("Error: indexing failed\n", .{});
         std.process.exit(1);

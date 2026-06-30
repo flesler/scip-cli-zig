@@ -4,8 +4,8 @@ const session = @import("../session.zig");
 const analyze = @import("../analyze.zig");
 const paths = @import("../paths.zig");
 
-pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
-    var sess = try session.setup(allocator, io);
+pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
+    var sess = try session.setup(allocator);
     defer sess.deinit(allocator);
 
     var path_scope: ?[]const u8 = null;

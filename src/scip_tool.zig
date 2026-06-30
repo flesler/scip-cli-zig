@@ -34,22 +34,56 @@ pub fn parse_scip_version(output: []const u8) ?ScipVersion {
     return .{ .major = major, .minor = minor, .patch = patch };
 }
 
-pub fn scip_version_at(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?ScipVersion {
+pub fn scip_version_at(allocator: std.mem.Allocator, path: []const u8) ?ScipVersion {
     const path_z = allocator.allocSentinel(u8, path.len, 0) catch return null;
     defer allocator.free(path_z);
     @memcpy(path_z[0..path.len], path);
     
-    const argv = [_][]const u8{ path, "--version" };
-    const result = std.process.run(allocator, io, .{ .argv = &argv }) catch return null;
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
+    const stdout_path = std.fmt.allocPrint(allocator, "/tmp/scip-cli-version-{d}", .{c.getpid()}) catch return null;
+    defer allocator.free(stdout_path);
+    const stdout_path_z = allocator.allocSentinel(u8, stdout_path.len, 0) catch return null;
+    defer allocator.free(stdout_path_z);
+    @memcpy(stdout_path_z[0..stdout_path.len], stdout_path);
     
-    if (!result.term.success()) return null;
+    const cmd = std.fmt.allocPrint(allocator, "{s} --version > {s} 2>&1", .{ path, stdout_path }) catch return null;
+    defer allocator.free(cmd);
+    const cmd_z = allocator.allocSentinel(u8, cmd.len, 0) catch return null;
+    defer allocator.free(cmd_z);
+    @memcpy(cmd_z[0..cmd.len], cmd);
     
-    const combined = std.fmt.allocPrint(allocator, "{s}{s}", .{ result.stdout, result.stderr }) catch return null;
-    defer allocator.free(combined);
+    const exit_code = c.system(cmd_z.ptr);
+    if (exit_code != 0) return null;
     
-    return parse_scip_version(combined);
+    const content = read_file_or_empty(allocator, stdout_path);
+    defer allocator.free(content);
+    
+    _ = c.unlink(stdout_path_z.ptr);
+    
+    return parse_scip_version(content);
+}
+
+fn read_file_or_empty(allocator: std.mem.Allocator, path: []const u8) []const u8 {
+    const path_z = allocator.allocSentinel(u8, path.len, 0) catch return "";
+    @memcpy(path_z[0..path.len], path);
+    defer allocator.free(path_z);
+    
+    const file = c.fopen(path_z.ptr, "r") orelse return "";
+    defer _ = c.fclose(file);
+    
+    _ = c.fseek(file, 0, c.SEEK_END);
+    const size = c.ftell(file);
+    _ = c.fseek(file, 0, c.SEEK_SET);
+    
+    if (size <= 0) return "";
+    
+    const buf = allocator.alloc(u8, @intCast(size)) catch return "";
+    const bytes_read = c.fread(buf.ptr, 1, @intCast(size), file);
+    if (bytes_read != @as(usize, @intCast(size))) {
+        allocator.free(buf);
+        return "";
+    }
+    
+    return buf;
 }
 
 pub fn path_scip_binary(allocator: std.mem.Allocator) ?[]const u8 {
@@ -76,7 +110,7 @@ pub fn path_scip_binary(allocator: std.mem.Allocator) ?[]const u8 {
     return null;
 }
 
-pub fn ensure_scip_binary(allocator: std.mem.Allocator, io: std.Io) ![]const u8 {
+pub fn ensure_scip_binary(allocator: std.mem.Allocator) ![]const u8 {
     const cached = try cached_scip_path(allocator);
     
     const cached_z = allocator.allocSentinel(u8, cached.len, 0) catch {
@@ -87,7 +121,7 @@ pub fn ensure_scip_binary(allocator: std.mem.Allocator, io: std.Io) ![]const u8 
     defer allocator.free(cached_z);
     
     if (c.access(cached_z.ptr, c.F_OK) == 0) {
-        if (scip_version_at(allocator, io, cached)) |ver| {
+        if (scip_version_at(allocator, cached)) |ver| {
             if (ver.major >= MIN_SCIP_VERSION_MAJOR and 
                 ver.minor >= MIN_SCIP_VERSION_MINOR and 
                 ver.patch >= MIN_SCIP_VERSION_PATCH) {
@@ -98,7 +132,7 @@ pub fn ensure_scip_binary(allocator: std.mem.Allocator, io: std.Io) ![]const u8 
     allocator.free(cached);
     
     if (path_scip_binary(allocator)) |path_binary| {
-        if (scip_version_at(allocator, io, path_binary)) |ver| {
+        if (scip_version_at(allocator, path_binary)) |ver| {
             if (ver.major >= MIN_SCIP_VERSION_MAJOR and 
                 ver.minor >= MIN_SCIP_VERSION_MINOR and 
                 ver.patch >= MIN_SCIP_VERSION_PATCH) {

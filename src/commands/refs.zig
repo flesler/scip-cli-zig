@@ -17,7 +17,7 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
         std.process.exit(1);
     }
 
-    var sess = try session.setup(allocator, io);
+    var sess = try session.setup(allocator);
     defer sess.deinit(allocator);
 
     var path_scope: ?[]const u8 = null;

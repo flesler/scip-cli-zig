@@ -49,7 +49,7 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
     }
 
     // Setup session
-    var sess = try session.setup(allocator, io);
+    var sess = try session.setup(allocator);
     defer sess.deinit(allocator);
 
     // Resolve path scope

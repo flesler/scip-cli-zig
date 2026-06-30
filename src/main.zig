@@ -56,9 +56,9 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, command, "skill")) {
         try commands.skill.main(allocator, cmd_args);
     } else if (std.mem.eql(u8, command, "analyze")) {
-        try commands.analyze.main(allocator, init.io, cmd_args);
+        try commands.analyze.main(allocator, cmd_args);
     } else if (std.mem.eql(u8, command, "reindex")) {
-        try commands.reindex.main(allocator, init.io, cmd_args);
+        try commands.reindex.main(allocator, cmd_args);
     } else {
         std.debug.print("Unknown command: {s}\n", .{command});
         print_help();
