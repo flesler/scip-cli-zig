@@ -5,6 +5,7 @@ const queries = @import("../queries.zig");
 const output = @import("../output.zig");
 const paths = @import("../paths.zig");
 const symbols = @import("../symbols.zig");
+const targets = @import("../targets.zig");
 
 pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
     var path_arg: ?[]const u8 = null;
@@ -57,11 +58,7 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
     defer if (path_scope) |ps| allocator.free(ps);
 
     // Check if target is a file or symbol
-    const is_file = std.mem.endsWith(u8, target.?, ".ts") or
-        std.mem.endsWith(u8, target.?, ".tsx") or
-        std.mem.endsWith(u8, target.?, ".js") or
-        std.mem.endsWith(u8, target.?, ".jsx") or
-        std.mem.endsWith(u8, target.?, ".py");
+    const is_file = targets.looks_like_file_target(target.?);
 
     var deps_list: std.ArrayList(Dep) = .empty;
     defer {
@@ -112,15 +109,12 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
 
         // Get mentions from this file
         const mentions_sql =
-            \\SELECT gs.symbol, gs.display_name, der.relative_path, der.start_line
+            \\SELECT gs.symbol, gs.display_name, def_d.relative_path, def_der.start_line
             \\FROM mentions m
             \\JOIN chunks c ON m.chunk_id = c.id
             \\JOIN global_symbols gs ON m.symbol_id = gs.id
-            \\LEFT JOIN (
-            \\    SELECT der2.symbol_id, d.relative_path, der2.start_line
-            \\    FROM defn_enclosing_ranges der2
-            \\    JOIN documents d ON der2.document_id = d.id
-            \\) der ON der.symbol_id = gs.id
+            \\JOIN defn_enclosing_ranges def_der ON def_der.symbol_id = gs.id
+            \\JOIN documents def_d ON def_der.document_id = def_d.id
             \\WHERE c.document_id = ?
             \\  AND m.role != 1
             \\  AND gs.id NOT IN (
@@ -197,15 +191,12 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
 
         // Get mentions in chunks that overlap with definition
         const mentions_sql =
-            \\SELECT gs.symbol, gs.display_name, der.relative_path, der.start_line
+            \\SELECT gs.symbol, gs.display_name, def_d.relative_path, def_der.start_line
             \\FROM mentions m
             \\JOIN chunks c ON m.chunk_id = c.id
             \\JOIN global_symbols gs ON m.symbol_id = gs.id
-            \\LEFT JOIN (
-            \\    SELECT der2.symbol_id, d.relative_path, der2.start_line
-            \\    FROM defn_enclosing_ranges der2
-            \\    JOIN documents d ON der2.document_id = d.id
-            \\) der ON der.symbol_id = gs.id
+            \\JOIN defn_enclosing_ranges def_der ON def_der.symbol_id = gs.id
+            \\JOIN documents def_d ON def_der.document_id = def_d.id
             \\WHERE c.document_id = ?
             \\  AND c.start_line <= ?
             \\  AND c.end_line >= ?

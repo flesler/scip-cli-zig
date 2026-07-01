@@ -2,6 +2,13 @@
 # Bump version (optional), test, tag, push, GitHub release + binary artifact,
 # then smoke-test a clean build from the tag.
 set -euo pipefail
+
+if [ ! -t 1 ]; then
+    echo "Error: publish.sh must be run unfiltered (stdout is piped)" >&2
+    echo "Run directly without | tail, | head, etc." >&2
+    exit 1
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/dev-env.sh
 source "${ROOT}/scripts/dev-env.sh"

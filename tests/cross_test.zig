@@ -241,6 +241,7 @@ const parity_cases = [_]CompareCase{
 
     .{ .name = "symbols_by_path", .args = &.{ "symbols", HelperFile, "--limit", "10" }, .compare_stdout = true },
     .{ .name = "symbols_bare_filename", .args = &.{ "symbols", "helper.ts", "--limit", "10" }, .compare_stdout = true },
+    .{ .name = "symbols_freq", .args = &.{ "symbols", HelperFile, "--freq", "--limit", "10" }, .compare_stdout = true },
 
     .{ .name = "code_single", .args = &.{ "code", FnGreet, "--limit", "1" }, .compare_stdout = true },
     .{ .name = "code_multi_snippet", .args = &.{ "code", FnGreet, MethodRun, "--snippet", "--limit", "1" }, .compare_stdout = true },
@@ -259,7 +260,7 @@ const parity_cases = [_]CompareCase{
 
     .{ .name = "rdeps_helper", .args = &.{ "rdeps", HelperFile, "--limit", "10" }, .compare_stdout = true },
     .{ .name = "deps_symbol", .args = &.{ "deps", "useWidget", "--limit", "10" }, .compare_stdout = true },
-    .{ .name = "deps_short_symbol", .args = &.{ "deps", "io", "--limit", "5" }, .compare_stdout = true },
+    .{ .name = "deps_short_symbol", .args = &.{ "deps", "io", "--limit", "5" }, .want_exit_nonzero = true },
     .{ .name = "deps_file", .args = &.{ "deps", UserFile, "--limit", "10" }, .compare_stdout = true },
     .{ .name = "deps_paths_only", .args = &.{ "deps", UserFile, "--paths-only", "--limit", "10" }, .compare_stdout = true },
 
@@ -500,5 +501,69 @@ test "cross-comparison error cases" {
         .name = "search_invalid_kind",
         .args = &.{ "search", "greet", "--kind", "bogus" },
         .want_exit_nonzero = true,
+    });
+}
+
+test "cross-comparison reindex --with-external" {
+    const allocator = testing.allocator;
+
+    const root = try repo_root(allocator);
+    defer allocator.free(root);
+    const zig_binary = try std.fs.path.join(allocator, &.{ root, "zig-out", "bin", "scip-cli" });
+    defer allocator.free(zig_binary);
+    const python_binary = resolvePythonCLI(allocator) catch {
+        std.debug.print("Python scip-cli not found, skipping\n", .{});
+        return;
+    };
+    defer allocator.free(python_binary);
+
+    const tmp_base = "tests/cross";
+    const tmp_abs = try std.fs.path.join(allocator, &.{ root, tmp_base });
+    defer allocator.free(tmp_abs);
+    try mkdir_p(allocator, tmp_abs);
+
+    const py_setup = try setupFixture(allocator, tmp_base, "external-py");
+    defer allocator.free(py_setup.fixture);
+    defer allocator.free(py_setup.home);
+
+    const zig_setup = try setupFixture(allocator, tmp_base, "external-zig");
+    defer allocator.free(zig_setup.fixture);
+    defer allocator.free(zig_setup.home);
+
+    var py_session = Session{
+        .fixture_dir = py_setup.fixture,
+        .home_dir = py_setup.home,
+        .python_binary = python_binary,
+        .zig_binary = zig_binary,
+        .allocator = allocator,
+    };
+
+    var zig_session = Session{
+        .fixture_dir = zig_setup.fixture,
+        .home_dir = zig_setup.home,
+        .python_binary = python_binary,
+        .zig_binary = zig_binary,
+        .allocator = allocator,
+    };
+
+    // Reindex both with --with-external (exercises keep_external postprocess path)
+    const py_reindex = try py_session.runPython(&.{ "reindex", "--with-external" });
+    defer allocator.free(py_reindex.stdout);
+    defer allocator.free(py_reindex.stderr);
+    if (py_reindex.code != 0) {
+        std.debug.print("Python reindex --with-external failed: {s}\n", .{py_reindex.stderr});
+        return;
+    }
+
+    const zig_reindex = try zig_session.runZig(&.{ "reindex", "--with-external" });
+    defer allocator.free(zig_reindex.stdout);
+    defer allocator.free(zig_reindex.stderr);
+    try testing.expect(zig_reindex.code == 0);
+
+    // After reindex with --with-external, symbols query should still match
+    try compareCLIs(&py_session, allocator, .{
+        .name = "symbols_after_external",
+        .args = &.{ "symbols", HelperFile, "--limit", "20" },
+        .compare_stdout = true,
     });
 }

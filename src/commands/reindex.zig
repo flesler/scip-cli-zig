@@ -20,6 +20,8 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
     var path_args: std.ArrayList([]const u8) = .empty;
     defer path_args.deinit(allocator);
 
+    var with_external = false;
+
     var i: usize = 0;
     while (i < args.len) {
         const arg = args[i];
@@ -30,8 +32,14 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
                 std.process.exit(1);
             }
             try path_args.append(allocator, try allocator.dupe(u8, args[i]));
+        } else if (std.mem.eql(u8, arg, "--with-external")) {
+            with_external = true;
         }
         i += 1;
+    }
+
+    if (with_external) {
+        _ = c.setenv("SCIP_CLI_KEEP_EXTERNAL", "1", 1);
     }
     defer {
         for (path_args.items) |p| allocator.free(p);

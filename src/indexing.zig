@@ -336,19 +336,27 @@ fn convert_scip_to_db(allocator: std.mem.Allocator, scip_path: []const u8, db_pa
         return error.ConvertFailed;
     }
 
-    try postprocess_index(allocator, db_path);
+    try postprocess_index(allocator, db_path, null);
 }
 
-fn postprocess_index(allocator: std.mem.Allocator, db_path: []const u8) !void {
+fn postprocess_index(allocator: std.mem.Allocator, db_path: []const u8, keep_external: ?bool) !void {
     var db = try sql.Db.open(db_path);
     defer db.close();
 
-    try trim_unused_columns(&db);
+    const effective = if (keep_external) |v| v else blk: {
+        if (c.getenv("SCIP_CLI_KEEP_EXTERNAL")) |env_val| {
+            const val = std.mem.span(env_val);
+            break :blk std.mem.eql(u8, val, "1");
+        }
+        break :blk false;
+    };
+
+    try trim_unused_columns(&db, effective);
     try trim_mentions_to_known_symbols(allocator, &db);
     try trim_defn_to_known_symbols(allocator, &db);
 }
 
-fn trim_unused_columns(db: *sql.Db) !void {
+fn trim_unused_columns(db: *sql.Db, keep_external: bool) !void {
     try db.debug_execute(
         \\CREATE TABLE documents_new (
         \\    id INTEGER PRIMARY KEY,
@@ -360,24 +368,40 @@ fn trim_unused_columns(db: *sql.Db) !void {
     try db.debug_execute("ALTER TABLE documents_new RENAME TO documents");
 
     const exclude = symbols.sql_exclude_variable_symbols("symbol");
-    const create_sql = try std.fmt.allocPrint(std.heap.page_allocator,
-        \\CREATE TABLE global_symbols_new (
-        \\    id INTEGER PRIMARY KEY,
-        \\    symbol TEXT NOT NULL UNIQUE,
-        \\    display_name TEXT,
-        \\    kind INTEGER
-        \\)
-    , .{});
-    defer std.heap.page_allocator.free(create_sql);
 
-    try db.debug_execute(create_sql);
+    // Build the WHERE clause: exclude variables AND optionally require definitions
+    const where_clause: []const u8 = if (keep_external) blk: {
+        break :blk exclude;
+    } else blk: {
+        // Keep symbols that are either:
+        // 1. Defined in the project (have defn_enclosing_ranges entries)
+        // 2. Structural symbols needed for type analysis (type literals, parameters)
+        // 3. Functions/methods (even without defs, they may be project code)
+        const extra =
+            \\ AND (EXISTS (SELECT 1 FROM defn_enclosing_ranges der WHERE der.symbol_id = global_symbols.id)
+            \\  OR symbol LIKE '%typeLiteral%'
+            \\  OR symbol LIKE '%).(%'
+            \\  OR symbol LIKE '%().%')
+        ;
+        const joined = std.heap.page_allocator.alloc(u8, exclude.len + extra.len) catch return error.OutOfMemory;
+        @memcpy(joined[0..exclude.len], exclude);
+        @memcpy(joined[exclude.len..], extra);
+        break :blk joined;
+    };
+    defer if (!keep_external) std.heap.page_allocator.free(where_clause);
 
     const insert_sql = try std.fmt.allocPrint(std.heap.page_allocator,
         \\INSERT INTO global_symbols_new
         \\SELECT id, symbol, display_name, kind FROM global_symbols
         \\WHERE {s}
-    , .{exclude});
+    , .{where_clause});
     defer std.heap.page_allocator.free(insert_sql);
+
+    try db.debug_execute("CREATE TABLE global_symbols_new (" ++
+        "id INTEGER PRIMARY KEY, " ++
+        "symbol TEXT NOT NULL UNIQUE, " ++
+        "display_name TEXT, " ++
+        "kind INTEGER)");
 
     try db.debug_execute(insert_sql);
     try db.debug_execute("DROP TABLE global_symbols");

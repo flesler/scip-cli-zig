@@ -5,11 +5,10 @@ pub fn looks_like_file_target(target: []const u8) bool {
         return true;
     }
 
-    const extensions = [_][]const u8{ ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py" };
-    const target_lower = std.ascii.toLower(target);
+    const extensions = [_][]const u8{ ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs" };
 
     for (extensions) |ext| {
-        if (target_lower.len >= ext.len and std.mem.eql(u8, target_lower[target_lower.len - ext.len ..], ext)) {
+        if (target.len >= ext.len and std.ascii.eqlIgnoreCase(target[target.len - ext.len ..], ext)) {
             return true;
         }
     }
@@ -24,6 +23,8 @@ test "looks_like_file_target" {
     try std.testing.expect(looks_like_file_target("src/main.py"));
     try std.testing.expect(looks_like_file_target("src/main.TS"));
     try std.testing.expect(looks_like_file_target("src/app/main.ts"));
+    try std.testing.expect(looks_like_file_target("src/main.go"));
+    try std.testing.expect(looks_like_file_target("src/main.rs"));
     try std.testing.expect(looks_like_file_target("src\\app\\main.ts"));
     try std.testing.expect(!looks_like_file_target("Transcriber.getMatch"));
     try std.testing.expect(!looks_like_file_target("MyClass"));
