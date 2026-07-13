@@ -231,10 +231,11 @@ pub fn extract_leaf_name(symbol: []const u8) []const u8 {
     if (std.mem.endsWith(u8, leaf, "#")) leaf = leaf[0 .. leaf.len - 1];
     if (std.mem.endsWith(u8, leaf, "()")) leaf = leaf[0 .. leaf.len - 2];
 
-    if (std.mem.indexOf(u8, leaf, ":")) |colon_pos| {
+    // Match Python: take the segment after the *last* ':' / '#' (nested typeLiterals).
+    if (std.mem.lastIndexOf(u8, leaf, ":")) |colon_pos| {
         leaf = leaf[colon_pos + 1 ..];
     }
-    if (std.mem.indexOf(u8, leaf, "#")) |hash_pos| {
+    if (std.mem.lastIndexOf(u8, leaf, "#")) |hash_pos| {
         leaf = leaf[hash_pos + 1 ..];
     }
 

@@ -227,6 +227,14 @@
 - **Fix:** Cross harness uses `std.process.run` + `environ_map` (Go `exec.Command` style) — no shell `HOME=`. `scripts/dev-env.sh` resets `HOME` when it contains `/tests/cross/`; `cache_base()` honors `SCIP_CLI_CACHE`.
 - **Lesson:** Never bare-assign `HOME=` in a persistent shell; use `env HOME=… cmd` or one-shot `( … )`. Hooks source `dev-env.sh`.
 
+
+### 57. `zig build -Doptimize=ReleaseFast` is too slow for AI edit loops
+
+- **Blindside:** A full ReleaseFast build is ~25s+ on this project. Agents verify every small change with `make build`, background the compile, lose the terminal on restart, and get far fewer feedback cycles than Go (`go build`) or Rust incremental `cargo check`.
+- **Why it matters for the language experiment:** Iteration cost is a first-class AI-coding metric. Zig’s compile times punish the same TDD/port loop that stays snappy in the other ports.
+- **Mitigation:** Prefer `zig build` / `zig build test` (or narrower check targets) while editing; reserve ReleaseFast for final smoke tests.
+
+
 ---
 
 ## Meta
@@ -234,6 +242,7 @@
 | Pattern | Share of wasted time |
 |--------|----------------------|
 | 0.17 stdlib removed → C interop | ~40% |
+| Slow full ReleaseFast builds (AI loop latency) | ~10% |
 | `std.Io` / process API churn (then abandoned for `c.system` in indexing) | ~20% |
 | Ownership / defer / leaks | ~15% |
 | SQL string / bind / ESCAPE subtlety | ~10% |
