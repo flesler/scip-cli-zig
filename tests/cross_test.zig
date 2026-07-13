@@ -12,6 +12,9 @@ const MethodRun = "Widget.run";
 const ClassWidget = "Widget";
 const ClassHandler = "Handler";
 const TypeOpts = "Opts";
+const TypeErrorCode = "ErrorCode";
+const MutationAggregateFile = "src/models/MutationAggregate.ts";
+const FieldErrorCode = "errorCode";
 
 fn c_path_z(allocator: std.mem.Allocator, path: []const u8) ![:0]u8 {
     const z = try allocator.allocSentinel(u8, path.len, 0);
@@ -238,6 +241,7 @@ const parity_cases = [_]CompareCase{
     .{ .name = "search_paths_only", .args = &.{ "search", FnGreet, "--paths-only", "--limit", "3" }, .compare_stdout = true },
     .{ .name = "search_kind_class", .args = &.{ "search", "Widget", "--kind", "class", "--limit", "5" }, .compare_stdout = true },
     .{ .name = "search_names_only", .args = &.{ "search", FnGreet, "--names-only", "--limit", "3" }, .compare_stdout = true },
+    .{ .name = "search_dedupe_error_code", .args = &.{ "search", TypeErrorCode, "--limit", "10" }, .compare_stdout = true },
 
     .{ .name = "symbols_by_path", .args = &.{ "symbols", HelperFile, "--limit", "10" }, .compare_stdout = true },
     .{ .name = "symbols_bare_filename", .args = &.{ "symbols", "helper.ts", "--limit", "10" }, .compare_stdout = true },
@@ -502,6 +506,75 @@ test "cross-comparison error cases" {
         .args = &.{ "search", "greet", "--kind", "bogus" },
         .want_exit_nonzero = true,
     });
+}
+
+test "search dedupes collapsed type literal fields" {
+    const allocator = testing.allocator;
+
+    const root = try repo_root(allocator);
+    defer allocator.free(root);
+    const zig_binary = try std.fs.path.join(allocator, &.{ root, "zig-out", "bin", "scip-cli" });
+    defer allocator.free(zig_binary);
+
+    const tmp_base = "tests/cross";
+    const tmp_abs = try std.fs.path.join(allocator, &.{ root, tmp_base });
+    defer allocator.free(tmp_abs);
+    try mkdir_p(allocator, tmp_abs);
+
+    const zig_setup = try setupFixture(allocator, tmp_base, "dedupe-fixture");
+    defer allocator.free(zig_setup.fixture);
+    defer allocator.free(zig_setup.home);
+
+    var session = Session{
+        .fixture_dir = zig_setup.fixture,
+        .home_dir = zig_setup.home,
+        .python_binary = "",
+        .zig_binary = zig_binary,
+        .allocator = allocator,
+    };
+
+    session.reindex(zig_binary) catch {
+        std.debug.print("Zig reindex failed, skipping\n", .{});
+        return;
+    };
+
+    const result = try session.runZig(&.{ "search", TypeErrorCode, "--limit", "10" });
+    defer allocator.free(result.stdout);
+    defer allocator.free(result.stderr);
+    try testing.expect(result.code == 0);
+
+    var lines: std.ArrayList([]const u8) = .empty;
+    defer lines.deinit(allocator);
+
+    var iter = std.mem.splitScalar(u8, result.stdout, '\n');
+    while (iter.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " \t\r");
+        if (trimmed.len == 0) continue;
+        try lines.append(allocator, trimmed);
+    }
+
+    var seen = std.StringHashMap(void).init(allocator);
+    defer seen.deinit();
+    for (lines.items) |line| {
+        const gop = try seen.getOrPut(line);
+        if (gop.found_existing) {
+            std.debug.print("duplicate search line: {s}\nfull output:\n{s}\n", .{ line, result.stdout });
+            return error.DuplicateSearchLine;
+        }
+    }
+
+    var has_real_type = false;
+    var has_aggregate_field = false;
+    for (lines.items) |line| {
+        if (std.mem.indexOf(u8, line, TypeErrorCode) != null and std.mem.indexOf(u8, line, "property") == null) {
+            has_real_type = true;
+        }
+        if (std.mem.indexOf(u8, line, MutationAggregateFile) != null and std.mem.indexOf(u8, line, FieldErrorCode) != null) {
+            has_aggregate_field = true;
+        }
+    }
+    try testing.expect(has_real_type);
+    try testing.expect(has_aggregate_field);
 }
 
 test "cross-comparison reindex --with-external" {

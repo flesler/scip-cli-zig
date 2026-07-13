@@ -7,6 +7,24 @@ const paths = @import("../paths.zig");
 const symbols = @import("../symbols.zig");
 const source = @import("../source.zig");
 
+const SearchResult = struct {
+    file_path: []const u8,
+    line: ?usize,
+    kind: []const u8,
+    name: []const u8,
+};
+
+fn scanLimit(limit: usize) usize {
+    return @max(limit * 50, 1000);
+}
+
+fn resultKey(allocator: std.mem.Allocator, file_path: []const u8, line: ?usize, name: []const u8) ![]const u8 {
+    if (line) |l| {
+        return std.fmt.allocPrint(allocator, "{s}:{d}:{s}", .{ file_path, l + 1, name });
+    }
+    return std.fmt.allocPrint(allocator, "{s}:?:{s}", .{ file_path, name });
+}
+
 pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
     var path_arg: ?[]const u8 = null;
     var limit: usize = 10;
@@ -76,7 +94,6 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
     const path_scope = if (path_arg) |p| try paths.normalize_path_scope(allocator, p, sess.project_root) else null;
     defer if (path_scope) |ps| allocator.free(ps);
 
-    // Search for symbols
     var all_results: std.ArrayList(SearchResult) = .empty;
     defer {
         for (all_results.items) |r| {
@@ -87,8 +104,17 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
         all_results.deinit(allocator);
     }
 
+    var seen = std.StringHashMap(void).init(allocator);
+    defer {
+        var iter = seen.keyIterator();
+        while (iter.next()) |key| allocator.free(key.*);
+        seen.deinit();
+    }
+
+    const scan = scanLimit(limit);
+
     for (patterns.items) |pattern| {
-        const resolved = try queries.resolve_symbol(allocator, sess.db, pattern, kind_filter, limit + 1, path_scope);
+        const resolved = try queries.resolve_symbol(allocator, sess.db, pattern, kind_filter, scan, path_scope);
         defer {
             for (resolved) |r| {
                 allocator.free(r.symbol);
@@ -97,9 +123,9 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
             allocator.free(resolved);
         }
 
-        const trimmed = if (resolved.len > limit) resolved[0..limit] else resolved;
+        for (resolved) |sym| {
+            if (symbols.is_noisy_symbol(sym.symbol)) continue;
 
-        for (trimmed) |sym| {
             const loc = try source.resolve_def_location(allocator, sess.db, sess.project_root, sym.id, sym.symbol);
             const file_path = if (loc) |l| try allocator.dupe(u8, l.relative_path) else blk: {
                 const doc_path = try queries.resolve_document_path(allocator, sess.db, sym.symbol);
@@ -111,18 +137,34 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
 
             const name = try allocator.dupe(u8, symbols.extract_leaf_name(sym.symbol));
 
+            const line: ?usize = if (loc) |l| if (l.start_line) |sl| @intCast(sl) else null else null;
+
+            const key = try resultKey(allocator, file_path, line, name);
+            defer allocator.free(key);
+
+            if (seen.contains(key)) {
+                allocator.free(file_path);
+                allocator.free(kind_str);
+                allocator.free(name);
+                if (loc) |l| allocator.free(l.relative_path);
+                continue;
+            }
+            const key_owned = try allocator.dupe(u8, key);
+            try seen.put(key_owned, {});
+
             try all_results.append(allocator, .{
                 .file_path = file_path,
-                .line = if (loc) |l| if (l.start_line) |sl| @as(?usize, @intCast(sl)) else null else null,
+                .line = line,
                 .kind = kind_str,
                 .name = name,
             });
 
-            // Free the DefLocation's relative_path
-            if (loc) |l| {
-                allocator.free(l.relative_path);
-            }
+            if (loc) |l| allocator.free(l.relative_path);
+
+            if (all_results.items.len >= limit) break;
         }
+
+        if (all_results.items.len >= limit) break;
     }
 
     if (all_results.items.len == 0) {
@@ -130,11 +172,14 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
         std.process.exit(1);
     }
 
+    const show_count = output.limit_and_warn(all_results.items.len, limit, "results");
+    const display_results = all_results.items[0..show_count];
+
     if (paths_only) {
         var seen_paths = std.StringHashMap(void).init(allocator);
         defer seen_paths.deinit();
 
-        for (all_results.items) |r| {
+        for (display_results) |r| {
             if (!std.mem.eql(u8, r.file_path, "?")) {
                 try seen_paths.put(r.file_path, {});
             }
@@ -161,13 +206,13 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
     }
 
     if (names_only) {
-        for (all_results.items) |r| {
+        for (display_results) |r| {
             output.print(io, "{s}\n", .{r.name});
         }
         return;
     }
 
-    for (all_results.items) |r| {
+    for (display_results) |r| {
         if (r.line) |line| {
             output.print(io, "{s}:{d} {s} {s}\n", .{ r.file_path, line + 1, r.kind, r.name });
         } else {
@@ -175,10 +220,3 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
         }
     }
 }
-
-const SearchResult = struct {
-    file_path: []const u8,
-    line: ?usize,
-    kind: []const u8,
-    name: []const u8,
-};

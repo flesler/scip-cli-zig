@@ -94,6 +94,14 @@ pub fn infer_kind(symbol: []const u8) SymbolKind {
     return .unknown;
 }
 
+pub fn is_noisy_symbol(symbol: []const u8) bool {
+    if (std.mem.endsWith(u8, symbol, "/")) return true;
+    if (std.mem.endsWith(u8, symbol, "/__init__:")) return true;
+    if (std.mem.indexOf(u8, symbol, "typeLiteral") != null and infer_kind(symbol) != .property) return true;
+    if (std.mem.indexOf(u8, symbol, ").(") != null) return true;
+    return false;
+}
+
 pub fn symbol_like_patterns(allocator: std.mem.Allocator, leaf: []const u8) ![][]const u8 {
     var patterns: std.ArrayList([]const u8) = .empty;
     errdefer patterns.deinit(allocator);

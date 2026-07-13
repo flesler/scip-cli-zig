@@ -13,6 +13,11 @@ pub const SymbolResult = struct { id: i64, symbol: []const u8, display_name: []c
 
 pub const FileSymbolResult = struct { id: i64, symbol: []const u8, display_name: []const u8, start_line: ?i64, end_line: ?i64 };
 
+/// Prefer real types/functions over nested typeLiteral fields; then shorter symbols.
+const search_rank_sql =
+    \\ ORDER BY CASE WHEN gs.symbol LIKE '%#typeLiteral%' THEN 1 ELSE 0 END, length(gs.symbol)
+;
+
 pub fn resolve_symbol(allocator: std.mem.Allocator, db: *sql.Db, name: []const u8, kind_filter: ?symbols.SymbolKind, limit: ?usize, path_scope: ?[]const u8) ![]const SymbolResult {
     const qualifier_parts = try symbols.parse_qualified_name(name, allocator);
     defer allocator.free(qualifier_parts.qualifier_parts);
@@ -61,8 +66,8 @@ pub fn resolve_symbol(allocator: std.mem.Allocator, db: *sql.Db, name: []const u
         \\LEFT JOIN defn_enclosing_ranges der ON gs.id = der.symbol_id
         \\LEFT JOIN documents d ON der.document_id = d.id
         \\WHERE ({s}){s}{s}
-        \\{s}
-    , .{ like_clause, path_clause.clause, kind_clause, if (limit != null and qualifier_parts.qualifier_parts.len == 0) "LIMIT ?" else "" });
+        \\{s}{s}
+    , .{ like_clause, path_clause.clause, kind_clause, search_rank_sql, if (limit != null and qualifier_parts.qualifier_parts.len == 0) "LIMIT ?" else "" });
     defer allocator.free(sql_str);
 
     // Execute query
@@ -102,8 +107,8 @@ pub fn resolve_symbol(allocator: std.mem.Allocator, db: *sql.Db, name: []const u
             \\LEFT JOIN defn_enclosing_ranges der ON gs.id = der.symbol_id
             \\LEFT JOIN documents d ON der.document_id = d.id
             \\WHERE gs.symbol LIKE ? ESCAPE '\'{s}{s}
-            \\{s}
-        , .{ path_clause.clause, kind_clause, if (limit != null and qualifier_parts.qualifier_parts.len == 0) "LIMIT ?" else "" });
+            \\{s}{s}
+        , .{ path_clause.clause, kind_clause, search_rank_sql, if (limit != null and qualifier_parts.qualifier_parts.len == 0) "LIMIT ?" else "" });
         defer allocator.free(fallback_sql);
 
         const substr_pattern = try std.fmt.allocPrint(allocator, "%{s}%", .{escaped});
