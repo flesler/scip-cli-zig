@@ -69,7 +69,9 @@ pub fn run_project(
 ) !void {
     const priorities = try sections.parse_priorities(allocator, priority_arg);
     defer if (priorities) |p| allocator.free(p);
-    const check_keys = try sections.parse_checks(allocator, check_args);
+    var unknown_part: ?[]const u8 = null;
+    const check_keys = try sections.parse_checks(allocator, check_args, &unknown_part);
+    defer if (unknown_part) |p| allocator.free(p);
     defer if (check_keys) |keys| {
         for (keys) |k| allocator.free(k);
         allocator.free(keys);
@@ -115,7 +117,9 @@ pub fn run_for_target(
 
     const priorities = try sections.parse_priorities(allocator, priority_arg);
     defer if (priorities) |p| allocator.free(p);
-    const check_keys = try sections.parse_checks(allocator, check_args);
+    var unknown_part: ?[]const u8 = null;
+    const check_keys = try sections.parse_checks(allocator, check_args, &unknown_part);
+    defer if (unknown_part) |p| allocator.free(p);
     defer if (check_keys) |keys| {
         for (keys) |k| allocator.free(k);
         allocator.free(keys);

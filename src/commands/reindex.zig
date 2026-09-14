@@ -21,6 +21,12 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
     var path_args: std.ArrayList([]const u8) = .empty;
     defer path_args.deinit(allocator);
 
+    var tsconfig_args: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (tsconfig_args.items) |t| allocator.free(t);
+        tsconfig_args.deinit(allocator);
+    }
+
     var with_external = false;
     var exclude_args: std.ArrayList([]const u8) = .empty;
     defer {
@@ -38,6 +44,13 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
                 std.process.exit(1);
             }
             try path_args.append(allocator, try allocator.dupe(u8, args[i]));
+        } else if (std.mem.eql(u8, arg, "--tsconfig")) {
+            i += 1;
+            if (i >= args.len) {
+                std.debug.print("Error: --tsconfig requires a value\n", .{});
+                std.process.exit(1);
+            }
+            try tsconfig_args.append(allocator, try allocator.dupe(u8, args[i]));
         } else if (std.mem.eql(u8, arg, "--exclude")) {
             i += 1;
             if (i >= args.len) {
@@ -58,8 +71,19 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
         for (path_args.items) |p| allocator.free(p);
     }
 
-    if (path_args.items.len > 0 and lang == .python) {
-        std.debug.print("Error: reindex --path is only supported for TypeScript projects\n", .{});
+    if (path_args.items.len > 0 and tsconfig_args.items.len > 0) {
+        std.debug.print("Error: reindex --path and --tsconfig cannot be combined\n", .{});
+        std.process.exit(1);
+    }
+
+    if ((path_args.items.len > 0 or tsconfig_args.items.len > 0) and lang == .python) {
+        const flag = if (tsconfig_args.items.len > 0) "--tsconfig" else "--path";
+        std.debug.print("Error: reindex {s} is only supported for TypeScript projects\n", .{flag});
+        std.process.exit(1);
+    }
+
+    if (tsconfig_args.items.len > 0) {
+        std.debug.print("Error: reindex --tsconfig is not yet supported in the Zig port; use reindex with no flags or reindex --path\n", .{});
         std.process.exit(1);
     }
 
@@ -90,7 +114,7 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
         defer allocator.free(joined_str);
 
         std.debug.print("Index scope: {s}\n", .{joined_str});
-        std.debug.print("Warning: scoped reindex replaces the cache with only these projects; run reindex with no --path to restore the full index\n", .{});
+        std.debug.print("Warning: scoped reindex replaces the cache with only these projects; run reindex with no --path/--tsconfig to restore the full index\n", .{});
     } else {
         try scope.save_index_scope(allocator, root, null);
     }

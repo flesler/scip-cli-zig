@@ -19,6 +19,23 @@ const ExcludeSpecFile = "src/__tests__/fixtureOnly.spec.ts";
 const FnFixtureOnlyHelper = "fixtureOnlyHelper";
 const DefaultExcludeGlobs = [_][]const u8{ "**/__tests__/**", "**/*.spec.ts", "**/*.test.ts" };
 
+fn realUserHome(allocator: std.mem.Allocator) ![]const u8 {
+    // Prefer passwd over getenv("HOME") — cross-test isolation may leak into the runner env.
+    const pw = std.c.getpwuid(std.c.getuid()) orelse return error.NoRealHome;
+    const dir = pw.*.dir orelse return error.NoRealHome;
+    const home = std.mem.span(dir);
+    if (home.len > 0 and home[0] == '/') {
+        return try allocator.dupe(u8, home);
+    }
+    if (c.getenv("HOME")) |env_home| {
+        const span = std.mem.span(env_home);
+        if (span.len > 0 and span[0] == '/') {
+            return try allocator.dupe(u8, span);
+        }
+    }
+    return error.NoRealHome;
+}
+
 fn c_path_z(allocator: std.mem.Allocator, path: []const u8) ![:0]u8 {
     const z = try allocator.allocSentinel(u8, path.len, 0);
     @memcpy(z[0..path.len], path);
@@ -69,7 +86,17 @@ const Session = struct {
         errdefer map.deinit();
         _ = map.swapRemove("HOME");
         _ = map.swapRemove("SCIP_CLI_CACHE");
+        _ = map.swapRemove("PYTHONUSERBASE");
+
         try map.put("HOME", self.home_dir);
+
+        // pip --user installs live under the real user's ~/.local; isolated HOME must not hide them.
+        const real_home = try realUserHome(self.allocator);
+        defer self.allocator.free(real_home);
+        const pyuser = try std.fs.path.join(self.allocator, &.{ real_home, ".local" });
+        defer self.allocator.free(pyuser);
+        try map.put("PYTHONUSERBASE", pyuser);
+
         const cache_root = try std.fmt.allocPrint(self.allocator, "{s}/.cache/scip-cli", .{self.home_dir});
         defer self.allocator.free(cache_root);
         try map.put("SCIP_CLI_CACHE", cache_root);
@@ -147,17 +174,33 @@ fn normalize(allocator: std.mem.Allocator, s: []const u8) ![]const u8 {
     return std.mem.join(allocator, "\n", lines.items);
 }
 
+const expected_python_version = "2.8.0";
+
+fn pythonCliVersionOk(allocator: std.mem.Allocator, binary: []const u8) bool {
+    const run_res = std.process.run(allocator, testing.io, .{
+        .argv = &.{ binary, "--version" },
+        .stdout_limit = .limited(4096),
+        .stderr_limit = .limited(4096),
+    }) catch return false;
+    defer allocator.free(run_res.stdout);
+    defer allocator.free(run_res.stderr);
+    const exit_ok = switch (run_res.term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+    if (!exit_ok) return false;
+    return std.mem.indexOf(u8, run_res.stdout, expected_python_version) != null;
+}
+
 fn resolvePythonCLI(allocator: std.mem.Allocator) ![]const u8 {
     const root = try repo_root(allocator);
     defer allocator.free(root);
 
-    const sibling = try std.fs.path.join(allocator, &.{ root, "..", "scip-cli", ".venv", "bin", "scip-cli" });
-    defer allocator.free(sibling);
-    if (file_exists(sibling)) {
-        return allocator.dupe(u8, sibling);
-    }
+    const cross_dir = try std.fs.path.join(allocator, &.{ root, "tests", "cross" });
+    defer allocator.free(cross_dir);
+    try mkdir_p(allocator, cross_dir);
 
-    const which_out = try std.fs.path.join(allocator, &.{ root, "tests", "cross", "which-output" });
+    const which_out = try std.fs.path.join(allocator, &.{ cross_dir, "which-output" });
     defer allocator.free(which_out);
 
     const which_cmd = try std.fmt.allocPrint(allocator, "which scip-cli > {s} 2>&1", .{which_out});
@@ -170,7 +213,7 @@ fn resolvePythonCLI(allocator: std.mem.Allocator) ![]const u8 {
     defer allocator.free(which_output);
 
     const trimmed = std.mem.trim(u8, which_output, " \t\r\n");
-    if (trimmed.len > 0 and !std.mem.endsWith(u8, trimmed, "scip-cli-zig")) {
+    if (trimmed.len > 0 and !std.mem.endsWith(u8, trimmed, "scip-cli-zig") and pythonCliVersionOk(allocator, trimmed)) {
         return allocator.dupe(u8, trimmed);
     }
 
@@ -198,6 +241,17 @@ fn compareCLIs(session: *Session, allocator: std.mem.Allocator, tc: CompareCase)
         if (py.code == 0 or zig.code == 0) {
             std.debug.print("{s}: expected non-zero exit (py={d} zig={d})\n", .{ tc.name, py.code, zig.code });
             return error.ExitCodeMismatch;
+        }
+        if (tc.compare_stderr) {
+            const py_norm = try normalize(allocator, py.stderr);
+            defer allocator.free(py_norm);
+            const zig_norm = try normalize(allocator, zig.stderr);
+            defer allocator.free(zig_norm);
+
+            if (!std.mem.eql(u8, py_norm, zig_norm)) {
+                std.debug.print("{s} stderr mismatch:\nPython:\n{s}\n\nZig:\n{s}\n", .{ tc.name, py.stderr, zig.stderr });
+                return error.StderrMismatch;
+            }
         }
         return;
     }
@@ -271,10 +325,13 @@ const parity_cases = [_]CompareCase{
     .{ .name = "deps_file", .args = &.{ "deps", UserFile, "--limit", "10" }, .compare_stdout = true },
     .{ .name = "deps_paths_only", .args = &.{ "deps", UserFile, "--paths-only", "--limit", "10" }, .compare_stdout = true },
 
-    .{ .name = "analyze_high", .args = &.{ "analyze", "--priority", "high", "--limit", "5" }, .compare_stdout = true },
-    .{ .name = "analyze_file", .args = &.{ "analyze", HelperFile, "--priority", "high", "--limit", "3" }, .compare_stdout = true },
-    .{ .name = "analyze_symbol", .args = &.{ "analyze", FnGreet, "--priority", "high", "--limit", "3" }, .compare_stdout = true },
+    .{ .name = "analyze_project", .args = &.{ "analyze", "--limit", "5" }, .compare_stdout = true },
+    .{ .name = "analyze_priority_high", .args = &.{ "analyze", "--priority", "high", "--limit", "15" }, .compare_stdout = true },
+    .{ .name = "analyze_check_cycles", .args = &.{ "analyze", "--check", "cycles", "--limit", "5" }, .compare_stdout = true },
     .{ .name = "analyze_check_dead_files", .args = &.{ "analyze", "--check", "dead_files", "--limit", "5" }, .compare_stdout = true },
+    .{ .name = "analyze_file", .args = &.{ "analyze", HelperFile, "--limit", "10" }, .compare_stdout = true },
+    .{ .name = "analyze_symbol", .args = &.{ "analyze", ClassWidget, "--limit", "10" }, .compare_stdout = true },
+    .{ .name = "analyze_directory", .args = &.{ "analyze", "src", "--limit", "10" }, .compare_stdout = true },
 };
 
 fn repo_root(allocator: std.mem.Allocator) ![]const u8 {
@@ -338,10 +395,7 @@ test "cross-comparison version" {
     defer allocator.free(root);
     const zig_binary = try std.fs.path.join(allocator, &.{ root, "zig-out", "bin", "scip-cli" });
     defer allocator.free(zig_binary);
-    const python_binary = resolvePythonCLI(allocator) catch {
-        std.debug.print("Python scip-cli not found, skipping cross-comparison tests\n", .{});
-        return;
-    };
+    const python_binary = try resolvePythonCLI(allocator);
     defer allocator.free(python_binary);
 
     const tmp_base = "tests/cross";
@@ -373,15 +427,8 @@ test "cross-comparison version" {
         .allocator = allocator,
     };
 
-    py_session.reindex(python_binary) catch {
-        std.debug.print("Python reindex failed, skipping\n", .{});
-        return;
-    };
-
-    zig_session.reindex(zig_binary) catch {
-        std.debug.print("Zig reindex failed, skipping\n", .{});
-        return;
-    };
+    try py_session.reindex(python_binary);
+    try zig_session.reindex(zig_binary);
 
     const py_ver = try py_session.runPython(&.{"--version"});
     defer allocator.free(py_ver.stdout);
@@ -393,8 +440,8 @@ test "cross-comparison version" {
 
     try testing.expect(py_ver.code == 0);
     try testing.expect(zig_ver.code == 0);
-    try testing.expect(std.mem.indexOf(u8, py_ver.stdout, "scip-cli") != null);
-    try testing.expect(std.mem.indexOf(u8, zig_ver.stdout, "scip-cli") != null);
+    try testing.expect(std.mem.indexOf(u8, py_ver.stdout, expected_python_version) != null);
+    try testing.expect(std.mem.indexOf(u8, zig_ver.stdout, "2.8.0") != null);
 }
 
 test "cross-comparison parity cases" {
@@ -404,10 +451,7 @@ test "cross-comparison parity cases" {
     defer allocator.free(root);
     const zig_binary = try std.fs.path.join(allocator, &.{ root, "zig-out", "bin", "scip-cli" });
     defer allocator.free(zig_binary);
-    const python_binary = resolvePythonCLI(allocator) catch {
-        std.debug.print("Python scip-cli not found, skipping cross-comparison tests\n", .{});
-        return;
-    };
+    const python_binary = try resolvePythonCLI(allocator);
     defer allocator.free(python_binary);
 
     const tmp_base = "tests/cross";
@@ -439,15 +483,8 @@ test "cross-comparison parity cases" {
         .allocator = allocator,
     };
 
-    py_session.reindex(python_binary) catch {
-        std.debug.print("Python reindex failed, skipping\n", .{});
-        return;
-    };
-
-    zig_session.reindex(zig_binary) catch {
-        std.debug.print("Zig reindex failed, skipping\n", .{});
-        return;
-    };
+    try py_session.reindex(python_binary);
+    try zig_session.reindex(zig_binary);
 
     for (parity_cases) |tc| {
         compareCLIs(&py_session, allocator, tc) catch |err| {
@@ -471,10 +508,7 @@ test "cross-comparison error cases" {
     defer allocator.free(root);
     const zig_binary = try std.fs.path.join(allocator, &.{ root, "zig-out", "bin", "scip-cli" });
     defer allocator.free(zig_binary);
-    const python_binary = resolvePythonCLI(allocator) catch {
-        std.debug.print("Python scip-cli not found, skipping\n", .{});
-        return;
-    };
+    const python_binary = try resolvePythonCLI(allocator);
     defer allocator.free(python_binary);
 
     const tmp_base = "tests/cross";
@@ -494,10 +528,7 @@ test "cross-comparison error cases" {
         .allocator = allocator,
     };
 
-    session.reindex(python_binary) catch {
-        std.debug.print("Python reindex failed, skipping\n", .{});
-        return;
-    };
+    try session.reindex(python_binary);
 
     try compareCLIs(&session, allocator, .{
         .name = "code_missing_symbol",
@@ -509,6 +540,13 @@ test "cross-comparison error cases" {
         .name = "search_invalid_kind",
         .args = &.{ "search", "greet", "--kind", "bogus" },
         .want_exit_nonzero = true,
+    });
+
+    try compareCLIs(&session, allocator, .{
+        .name = "analyze_check_unknown",
+        .args = &.{ "analyze", "--check", "not_a_check" },
+        .want_exit_nonzero = true,
+        .compare_stderr = true,
     });
 }
 
@@ -537,10 +575,7 @@ test "search dedupes collapsed type literal fields" {
         .allocator = allocator,
     };
 
-    session.reindex(zig_binary) catch {
-        std.debug.print("Zig reindex failed, skipping\n", .{});
-        return;
-    };
+    try session.reindex(zig_binary);
 
     const result = try session.runZig(&.{ "search", TypeErrorCode, "--limit", "10" });
     defer allocator.free(result.stdout);
@@ -588,10 +623,7 @@ test "cross-comparison reindex exclude globs" {
     defer allocator.free(root);
     const zig_binary = try std.fs.path.join(allocator, &.{ root, "zig-out", "bin", "scip-cli" });
     defer allocator.free(zig_binary);
-    const python_binary = resolvePythonCLI(allocator) catch {
-        std.debug.print("Python scip-cli not found, skipping\n", .{});
-        return;
-    };
+    const python_binary = try resolvePythonCLI(allocator);
     defer allocator.free(python_binary);
 
     const tmp_base = "tests/cross";
@@ -636,10 +668,7 @@ test "cross-comparison reindex exclude globs" {
     const py_reindex = try py_session.runPython(&exclude_args);
     defer allocator.free(py_reindex.stdout);
     defer allocator.free(py_reindex.stderr);
-    if (py_reindex.code != 0) {
-        std.debug.print("Python exclude reindex failed: {s}\n", .{py_reindex.stderr});
-        return;
-    }
+    try testing.expect(py_reindex.code == 0);
 
     const zig_reindex = try zig_session.runZig(&exclude_args);
     defer allocator.free(zig_reindex.stdout);
@@ -669,10 +698,7 @@ test "cross-comparison reindex --with-external" {
     defer allocator.free(root);
     const zig_binary = try std.fs.path.join(allocator, &.{ root, "zig-out", "bin", "scip-cli" });
     defer allocator.free(zig_binary);
-    const python_binary = resolvePythonCLI(allocator) catch {
-        std.debug.print("Python scip-cli not found, skipping\n", .{});
-        return;
-    };
+    const python_binary = try resolvePythonCLI(allocator);
     defer allocator.free(python_binary);
 
     const tmp_base = "tests/cross";
@@ -708,10 +734,7 @@ test "cross-comparison reindex --with-external" {
     const py_reindex = try py_session.runPython(&.{ "reindex", "--with-external" });
     defer allocator.free(py_reindex.stdout);
     defer allocator.free(py_reindex.stderr);
-    if (py_reindex.code != 0) {
-        std.debug.print("Python reindex --with-external failed: {s}\n", .{py_reindex.stderr});
-        return;
-    }
+    try testing.expect(py_reindex.code == 0);
 
     const zig_reindex = try zig_session.runZig(&.{ "reindex", "--with-external" });
     defer allocator.free(zig_reindex.stdout);

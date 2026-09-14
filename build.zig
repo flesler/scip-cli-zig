@@ -75,11 +75,38 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_unit_tests.step);
     test_step.dependOn(&run_exclude_tests.step);
 
-    // Cross-comparison integration tests (compare Zig vs Python CLI output)
+    // Cross-comparison integration tests (compare Zig vs Python CLI output).
+    // ReleaseFast avoids SafeAllocator leak dumps filling stderr pipes (deadlock in Debug).
+    const cross_optimize: std.builtin.OptimizeMode = .ReleaseFast;
+
+    const cross_c_module = b.addTranslateC(.{
+        .root_source_file = b.path("third_party/scip_cli_c.h"),
+        .target = target,
+        .optimize = cross_optimize,
+    }).createModule();
+
+    const cross_exe_mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = cross_optimize,
+    });
+    cross_exe_mod.addCSourceFile(.{
+        .file = b.path("third_party/sqlite3.c"),
+        .flags = &.{ "-DSQLITE_THREADSAFE=1", "-DSQLITE_DQS=0" },
+    });
+    cross_exe_mod.link_libc = true;
+    cross_exe_mod.addImport("c", cross_c_module);
+
+    const cross_exe = b.addExecutable(.{
+        .name = "scip-cli",
+        .root_module = cross_exe_mod,
+    });
+    const cross_install = b.addInstallArtifact(cross_exe, .{});
+
     const cross_test_mod = b.createModule(.{
         .root_source_file = b.path("tests/cross_test.zig"),
         .target = target,
-        .optimize = optimize,
+        .optimize = cross_optimize,
     });
     cross_test_mod.addCSourceFile(.{
         .file = b.path("third_party/sqlite3.c"),
@@ -87,15 +114,18 @@ pub fn build(b: *std.Build) void {
     });
     cross_test_mod.linkSystemLibrary("m", .{});
     cross_test_mod.link_libc = true;
-    cross_test_mod.addImport("c", c_module);
+    cross_test_mod.addImport("c", cross_c_module);
 
     const cross_tests = b.addTest(.{
         .root_module = cross_test_mod,
     });
-    cross_tests.step.dependOn(b.getInstallStep());
+    cross_tests.step.dependOn(&cross_install.step);
 
     const run_cross_tests = b.addRunArtifact(cross_tests);
+    // Run test binary directly (no --listen IPC); inherit stdio to avoid pipe deadlocks.
+    run_cross_tests.stdio = .inherit;
     run_cross_tests.has_side_effects = true;
+    run_cross_tests.test_runner_mode = false;
 
     const cross_test_step = b.step("test-cross", "Run cross-comparison tests (requires Python scip-cli)");
     cross_test_step.dependOn(&run_cross_tests.step);

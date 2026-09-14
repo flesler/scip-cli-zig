@@ -495,7 +495,13 @@ fn run_file_checks(
     var checks: std.ArrayList(sections.Check) = .empty;
     defer checks.deinit(allocator);
     try checks.appendSlice(allocator, &.{
-        .{ .key = "unreferenced_in_file", .priority = .high, .title = t_unref, .run = unreferenced_in_file },
+        .{
+            .key = "unreferenced",
+            .priority = .high,
+            .title = t_unref,
+            .run = unreferenced_in_file,
+            .false_positive_preface = "No mentions in the index — may still be used in-file via handlers or dynamic registration.",
+        },
         .{ .key = "dead_in_file", .priority = .high, .title = t_dead, .run = dead_in_file },
         .{ .key = "unused_imports", .priority = .high, .title = t_imports, .run = unused_imports },
         .{ .key = "same_file_only", .priority = .medium, .title = t_same, .run = same_file_only_in_file },

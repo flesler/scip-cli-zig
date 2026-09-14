@@ -58,11 +58,24 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
     };
 
     const checks_slice: ?[]const []const u8 = if (check_args.items.len > 0) check_args.items else null;
-    analyze.run_all(allocator, io, sess.db, sess.project_root, limit, include_tests, priority, target, null, checks_slice) catch |err| {
+    var unknown_part: ?[]const u8 = null;
+    const check_keys = sections.parse_checks(allocator, checks_slice, &unknown_part) catch |err| {
         if (err == error.UnknownCheck) {
-            std.debug.print("Error: unknown analyze check (see scip-cli skill analyze --check)\n", .{});
+            const msg = sections.format_unknown_check_error(allocator, unknown_part.?) catch {
+                std.debug.print("Error: unknown analyze check\n", .{});
+                std.process.exit(1);
+            };
+            defer allocator.free(msg);
+            if (unknown_part) |p| allocator.free(p);
+            std.debug.print("{s}\n", .{msg});
             std.process.exit(1);
         }
         return err;
     };
+    defer if (check_keys) |keys| {
+        for (keys) |k| allocator.free(k);
+        allocator.free(keys);
+    };
+
+    try analyze.run_all(allocator, io, sess.db, sess.project_root, limit, include_tests, priority, target, null, check_keys);
 }

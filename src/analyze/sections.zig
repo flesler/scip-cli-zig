@@ -122,7 +122,8 @@ fn priority_order(p: Priority) u8 {
     };
 }
 
-pub fn parse_checks(allocator: std.mem.Allocator, values: ?[]const []const u8) !?[]const []const u8 {
+pub fn parse_checks(allocator: std.mem.Allocator, values: ?[]const []const u8, unknown_part: *?[]const u8) !?[]const []const u8 {
+    unknown_part.* = null;
     const raw = values orelse return null;
     if (raw.len == 0) return null;
 
@@ -147,12 +148,37 @@ pub fn parse_checks(allocator: std.mem.Allocator, values: ?[]const []const u8) !
                     break;
                 }
             }
-            if (!found) return error.UnknownCheck;
+            if (!found) {
+                unknown_part.* = try allocator.dupe(u8, trimmed);
+                return error.UnknownCheck;
+            }
         }
     }
 
     if (out.items.len == 0) return null;
     return try out.toOwnedSlice(allocator);
+}
+
+pub fn format_allowed_checks(allocator: std.mem.Allocator) ![]const u8 {
+    var sorted: [CHECK_KEYS.len][]const u8 = CHECK_KEYS;
+    std.mem.sort([]const u8, &sorted, {}, struct {
+        fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.order(u8, a, b) == .lt;
+        }
+    }.lessThan);
+
+    var parts: std.ArrayList([]const u8) = .empty;
+    defer parts.deinit(allocator);
+    for (&sorted) |key| {
+        try parts.append(allocator, key);
+    }
+    return std.mem.join(allocator, ", ", parts.items);
+}
+
+pub fn format_unknown_check_error(allocator: std.mem.Allocator, part: []const u8) ![]const u8 {
+    const allowed = try format_allowed_checks(allocator);
+    defer allocator.free(allowed);
+    return std.fmt.allocPrint(allocator, "Error: unknown analyze check '{s}' (use {s})", .{ part, allowed });
 }
 
 fn check_keys_contains(set: ?[]const []const u8, key: []const u8) bool {
