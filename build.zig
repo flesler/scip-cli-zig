@@ -120,11 +120,18 @@ pub fn build(b: *std.Build) void {
     });
     const cross_install = b.addInstallArtifact(cross_exe, .{});
 
+    const version_mod = b.createModule(.{
+        .root_source_file = b.path("src/version.zig"),
+        .target = target,
+        .optimize = cross_optimize,
+    });
+
     const cross_test_mod = b.createModule(.{
         .root_source_file = b.path("tests/cross_test.zig"),
         .target = target,
         .optimize = cross_optimize,
     });
+    cross_test_mod.addImport("version", version_mod);
     cross_test_mod.addCSourceFile(.{
         .file = b.path("third_party/sqlite3.c"),
         .flags = &.{ "-DSQLITE_THREADSAFE=1", "-DSQLITE_DQS=0" },

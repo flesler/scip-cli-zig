@@ -1,5 +1,6 @@
 const std = @import("std");
 const testing = std.testing;
+const scip_version = @import("version").version;
 const c = @import("c");
 
 const HelperFile = "src/helper.ts";
@@ -441,7 +442,7 @@ test "cross-comparison version" {
     try testing.expect(py_ver.code == 0);
     try testing.expect(zig_ver.code == 0);
     try testing.expect(std.mem.indexOf(u8, py_ver.stdout, expected_python_version) != null);
-    try testing.expect(std.mem.indexOf(u8, zig_ver.stdout, "2.9.0") != null);
+    try testing.expect(std.mem.indexOf(u8, zig_ver.stdout, scip_version) != null);
 }
 
 test "cross-comparison parity cases" {
