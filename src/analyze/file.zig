@@ -468,6 +468,7 @@ fn run_file_checks(
     priorities: ?[]const sections.Priority,
     budget: *sections.RowBudget,
     include_top_symbols: bool,
+    check_keys: ?[]const []const u8,
 ) ![]sections.RenderedSection {
     const title = try std.fmt.allocPrint(allocator, "({s})", .{relative_path});
     defer allocator.free(title);
@@ -494,7 +495,7 @@ fn run_file_checks(
     var checks: std.ArrayList(sections.Check) = .empty;
     defer checks.deinit(allocator);
     try checks.appendSlice(allocator, &.{
-        .{ .key = "unreferenced", .priority = .high, .title = t_unref, .run = unreferenced_in_file },
+        .{ .key = "unreferenced_in_file", .priority = .high, .title = t_unref, .run = unreferenced_in_file },
         .{ .key = "dead_in_file", .priority = .high, .title = t_dead, .run = dead_in_file },
         .{ .key = "unused_imports", .priority = .high, .title = t_imports, .run = unused_imports },
         .{ .key = "same_file_only", .priority = .medium, .title = t_same, .run = same_file_only_in_file },
@@ -507,7 +508,7 @@ fn run_file_checks(
         try checks.append(allocator, .{ .key = "top_symbols", .priority = .low, .title = t_top, .run = top_symbol_pressure });
     }
 
-    return try sections.run_checks(allocator, checks.items, db, limit, priorities, true, relative_path, budget);
+    return try sections.run_checks(allocator, checks.items, db, limit, priorities, true, relative_path, budget, check_keys);
 }
 
 pub fn run_all(
@@ -517,8 +518,9 @@ pub fn run_all(
     limit: usize,
     priorities: ?[]const sections.Priority,
     budget: *sections.RowBudget,
+    check_keys: ?[]const []const u8,
 ) ![]sections.RenderedSection {
-    return run_file_checks(allocator, db, relative_path, limit, priorities, budget, true);
+    return run_file_checks(allocator, db, relative_path, limit, priorities, budget, true, check_keys);
 }
 
 pub fn run_all_sections_only(
@@ -528,6 +530,7 @@ pub fn run_all_sections_only(
     limit: usize,
     priorities: ?[]const sections.Priority,
     budget: *sections.RowBudget,
+    check_keys: ?[]const []const u8,
 ) ![]sections.RenderedSection {
-    return run_file_checks(allocator, db, relative_path, limit, priorities, budget, false);
+    return run_file_checks(allocator, db, relative_path, limit, priorities, budget, false, check_keys);
 }

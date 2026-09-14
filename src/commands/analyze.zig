@@ -11,6 +11,8 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
     var include_tests = false;
     var priority: ?[]const u8 = null;
     var target: ?[]const u8 = null;
+    var check_args: std.ArrayList([]const u8) = .empty;
+    defer check_args.deinit(allocator);
 
     var i: usize = 0;
     while (i < args.len) {
@@ -37,6 +39,13 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
                 std.process.exit(1);
             }
             priority = args[i];
+        } else if (std.mem.eql(u8, arg, "--check")) {
+            i += 1;
+            if (i >= args.len) {
+                std.debug.print("Error: --check requires a value\n", .{});
+                std.process.exit(1);
+            }
+            try check_args.append(allocator, args[i]);
         } else {
             target = args[i];
         }
@@ -48,5 +57,12 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
         std.process.exit(1);
     };
 
-    try analyze.run_all(allocator, io, sess.db, sess.project_root, limit, include_tests, priority, target, null);
+    const checks_slice: ?[]const []const u8 = if (check_args.items.len > 0) check_args.items else null;
+    analyze.run_all(allocator, io, sess.db, sess.project_root, limit, include_tests, priority, target, null, checks_slice) catch |err| {
+        if (err == error.UnknownCheck) {
+            std.debug.print("Error: unknown analyze check (see scip-cli skill analyze --check)\n", .{});
+            std.process.exit(1);
+        }
+        return err;
+    };
 }

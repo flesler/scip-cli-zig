@@ -50,13 +50,30 @@ pub fn build(b: *std.Build) void {
     test_mod.link_libc = true;
     test_mod.addImport("c", c_module);
 
+    const exclude_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/exclude.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    exclude_test_mod.addCSourceFile(.{
+        .file = b.path("third_party/sqlite3.c"),
+        .flags = &.{ "-DSQLITE_THREADSAFE=1", "-DSQLITE_DQS=0" },
+    });
+    exclude_test_mod.link_libc = true;
+    exclude_test_mod.addImport("c", c_module);
+
     const unit_tests = b.addTest(.{
         .root_module = test_mod,
     });
+    const exclude_tests = b.addTest(.{
+        .root_module = exclude_test_mod,
+    });
 
     const run_unit_tests = b.addRunArtifact(unit_tests);
+    const run_exclude_tests = b.addRunArtifact(exclude_tests);
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_unit_tests.step);
+    test_step.dependOn(&run_exclude_tests.step);
 
     // Cross-comparison integration tests (compare Zig vs Python CLI output)
     const cross_test_mod = b.createModule(.{

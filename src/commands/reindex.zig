@@ -6,6 +6,7 @@ const cache = @import("../cache.zig");
 const indexing = @import("../indexing.zig");
 const paths = @import("../paths.zig");
 const scope = @import("../scope.zig");
+const exclude = @import("../exclude.zig");
 
 pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const root_lang = try project.find_project_root_and_language(allocator, null);
@@ -21,6 +22,11 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
     defer path_args.deinit(allocator);
 
     var with_external = false;
+    var exclude_args: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (exclude_args.items) |e| allocator.free(e);
+        exclude_args.deinit(allocator);
+    }
 
     var i: usize = 0;
     while (i < args.len) {
@@ -32,6 +38,13 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
                 std.process.exit(1);
             }
             try path_args.append(allocator, try allocator.dupe(u8, args[i]));
+        } else if (std.mem.eql(u8, arg, "--exclude")) {
+            i += 1;
+            if (i >= args.len) {
+                std.debug.print("Error: --exclude requires a value\n", .{});
+                std.process.exit(1);
+            }
+            try exclude_args.append(allocator, try allocator.dupe(u8, args[i]));
         } else if (std.mem.eql(u8, arg, "--with-external")) {
             with_external = true;
         }
@@ -80,6 +93,19 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
         std.debug.print("Warning: scoped reindex replaces the cache with only these projects; run reindex with no --path to restore the full index\n", .{});
     } else {
         try scope.save_index_scope(allocator, root, null);
+    }
+
+    if (exclude_args.items.len > 0) {
+        try exclude.save_persisted_exclude_globs(allocator, root, exclude_args.items);
+        var joined: std.ArrayList(u8) = .empty;
+        defer joined.deinit(allocator);
+        for (exclude_args.items, 0..) |glob, idx| {
+            if (idx > 0) try joined.appendSlice(allocator, ", ");
+            try joined.appendSlice(allocator, glob);
+        }
+        std.debug.print("Index exclude: {s}\n", .{joined.items});
+    } else {
+        try exclude.save_persisted_exclude_globs(allocator, root, null);
     }
 
     const cache_dir = try cache.get_cache_dir(allocator, root);

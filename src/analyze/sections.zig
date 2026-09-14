@@ -70,12 +70,42 @@ pub const RowBudget = struct {
 };
 
 const FALSE_POSITIVE_PREFACES = std.StaticStringMap([]const u8).initComptime(.{
-    .{ "dead_exports", "SCIP may miss dynamic loading (loadFiles, GraphQL) and default-export object members — verify with rdeps/rg before deleting." },
-    .{ "unreferenced", "No mentions in the index — symbols may still run via dynamic import or side-effect registration." },
-    .{ "same_file_only", "Referenced only in the defining file — often handlers or private helpers, not dead exports." },
-    .{ "stale_types", "No cross-file refs in the index — may still be used in-file or as a type-only shape." },
+    .{ "dead_exports", "SCIP may miss dynamic loading (loadFiles, GraphQL), default-export object members, and some export const arrows — verify with rdeps/rg before deleting." },
+    .{ "dead_files", "Empty rdeps in the index. SCIP often records export const / arrow files as module-only, so named imports (routes, barrels) may not count; same for dynamic require. Confirm with rg." },
+    .{ "unreferenced", "No mentions in the index — may still run via dynamic import, side-effect registration, or a call SCIP did not record." },
+    .{ "same_file_only", "Referenced only in the defining file — often handlers or private helpers, or an external call SCIP missed; not necessarily a dead export." },
+    .{ "stale_types", "No cross-file refs in the index — may still be used in-file, as a type-only import SCIP dropped, or as a structural shape." },
     .{ "cycles", "Remaining cycles may be barrel re-exports; confirm before refactoring." },
+    .{ "dead_in_file", "SCIP may miss dynamic loading, default-export indirection, and some export const arrows — verify with rdeps/rg before deleting." },
+    .{ "unreferenced_in_file", "No mentions in the index — may still be used in-file via handlers or dynamic registration." },
+    .{ "unused_imports", "Import may still be a type-only use or a name SCIP did not bind — confirm before removing." },
+    .{ "test_only", "Index may miss same-file production calls, so this can look test-only when it is not." },
 });
+
+const CHECK_KEYS = [_][]const u8{
+    "affected",
+    "bottlenecks",
+    "change_surface",
+    "consumer_files",
+    "coupling",
+    "cycles",
+    "dead_exports",
+    "dead_files",
+    "dead_in_file",
+    "def_context",
+    "dependencies",
+    "file_consumers",
+    "hotspots",
+    "imports_summary",
+    "same_file_only",
+    "stale_types",
+    "symbol_pressure",
+    "test_only",
+    "top_coupling",
+    "top_symbols",
+    "unreferenced",
+    "unused_imports",
+};
 
 fn preface_for(check: Check) ?[]const u8 {
     if (check.false_positive_preface) |p| {
@@ -90,6 +120,47 @@ fn priority_order(p: Priority) u8 {
         .medium => 1,
         .low => 2,
     };
+}
+
+pub fn parse_checks(allocator: std.mem.Allocator, values: ?[]const []const u8) !?[]const []const u8 {
+    const raw = values orelse return null;
+    if (raw.len == 0) return null;
+
+    var out: std.ArrayList([]const u8) = .empty;
+    errdefer out.deinit(allocator);
+
+    for (raw) |value| {
+        var parts = std.mem.tokenizeAny(u8, value, ",");
+        while (parts.next()) |part| {
+            const trimmed = std.mem.trim(u8, part, " \t");
+            if (trimmed.len == 0) continue;
+
+            var key_buf: [64]u8 = undefined;
+            if (trimmed.len > key_buf.len) return error.UnknownCheck;
+            const key = std.ascii.lowerString(&key_buf, trimmed);
+
+            var found = false;
+            for (CHECK_KEYS) |allowed| {
+                if (std.mem.eql(u8, key, allowed)) {
+                    try out.append(allocator, try allocator.dupe(u8, allowed));
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return error.UnknownCheck;
+        }
+    }
+
+    if (out.items.len == 0) return null;
+    return try out.toOwnedSlice(allocator);
+}
+
+fn check_keys_contains(set: ?[]const []const u8, key: []const u8) bool {
+    const keys = set orelse return true;
+    for (keys) |item| {
+        if (std.mem.eql(u8, item, key)) return true;
+    }
+    return false;
 }
 
 pub fn parse_priorities(allocator: std.mem.Allocator, value: ?[]const u8) !?[]Priority {
@@ -127,14 +198,15 @@ pub fn run_checks(
     include_tests: bool,
     scope: ?[]const u8,
     budget: *RowBudget,
+    check_keys: ?[]const []const u8,
 ) ![]RenderedSection {
     var selected: std.ArrayList(Check) = .empty;
     defer selected.deinit(allocator);
 
     for (checks) |check| {
-        if (priorities_contains(priorities, check.priority)) {
-            try selected.append(allocator, check);
-        }
+        if (!priorities_contains(priorities, check.priority)) continue;
+        if (!check_keys_contains(check_keys, check.key)) continue;
+        try selected.append(allocator, check);
     }
 
     std.mem.sort(Check, selected.items, {}, struct {

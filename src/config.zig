@@ -5,6 +5,7 @@ pub const ProjectSettings = struct {
     max_heap_mb: ?u32 = null,
     index_roots: []const []const u8 = &.{},
     only_index_roots: bool = false,
+    exclude_globs: []const []const u8 = &.{},
 };
 
 pub const CONFIG_FILENAME = ".scip-cli.json";
@@ -71,6 +72,17 @@ pub fn load_project_config(allocator: std.mem.Allocator, project_root: []const u
     if (obj.object.get("onlyIndexRoots")) |val| {
         if (val != .bool) return error.InvalidConfig;
         settings.only_index_roots = val.bool;
+    }
+
+    if (obj.object.get("excludeGlobs")) |val| {
+        if (val != .array) return error.InvalidConfig;
+        var globs: std.ArrayList([]const u8) = .empty;
+        errdefer globs.deinit(allocator);
+        for (val.array.items) |item| {
+            if (item != .string) return error.InvalidConfig;
+            try globs.append(allocator, try allocator.dupe(u8, item.string));
+        }
+        settings.exclude_globs = try globs.toOwnedSlice(allocator);
     }
 
     return settings;

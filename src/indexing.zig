@@ -10,6 +10,7 @@ const project = @import("project.zig");
 const scip_tool = @import("scip_tool.zig");
 const scope = @import("scope.zig");
 const symbols = @import("symbols.zig");
+const exclude_globs_mod = @import("exclude.zig");
 
 pub const INDEX_TIMEOUT = 300;
 pub const DEFAULT_MAX_HEAP_MB = 8192;
@@ -325,7 +326,7 @@ fn run_with_fallback(allocator: std.mem.Allocator, binary: []const u8, npx_packa
     return result;
 }
 
-fn convert_scip_to_db(allocator: std.mem.Allocator, scip_path: []const u8, db_path: []const u8) !void {
+fn convert_scip_to_db(allocator: std.mem.Allocator, scip_path: []const u8, db_path: []const u8, exclude_globs: []const []const u8) !void {
     const scip_binary = try scip_tool.ensure_scip_binary(allocator);
 
     const argv = [_][]const u8{ scip_binary, "expt-convert", std.fs.path.basename(scip_path), "--output", std.fs.path.basename(db_path) };
@@ -336,10 +337,178 @@ fn convert_scip_to_db(allocator: std.mem.Allocator, scip_path: []const u8, db_pa
         return error.ConvertFailed;
     }
 
-    try postprocess_index(allocator, db_path, null);
+    try postprocess_index(allocator, db_path, null, exclude_globs);
 }
 
-fn postprocess_index(allocator: std.mem.Allocator, db_path: []const u8, keep_external: ?bool) !void {
+fn prune_excluded_documents(allocator: std.mem.Allocator, db: *sql.Db, exclude_globs: []const []const u8) !void {
+    if (exclude_globs.len == 0) return;
+
+    const sql_str = "SELECT id, relative_path FROM documents";
+    var stmt = try db.prepare(sql_str);
+    defer stmt.deinit();
+
+    var exclude_ids: std.ArrayList(i64) = .empty;
+    defer exclude_ids.deinit(allocator);
+
+    while (try stmt.step()) {
+        const doc_id = stmt.columnInt64(0);
+        const path = stmt.columnText(1);
+        if (exclude_globs_mod.path_matches_any_glob(path, exclude_globs)) {
+            try exclude_ids.append(allocator, doc_id);
+        }
+    }
+    if (exclude_ids.items.len == 0) return;
+
+    var id_list: std.ArrayList(u8) = .empty;
+    defer id_list.deinit(allocator);
+    for (exclude_ids.items, 0..) |doc_id, idx| {
+        if (idx > 0) try id_list.appendSlice(allocator, ",");
+        const num = try std.fmt.allocPrint(allocator, "{d}", .{doc_id});
+        defer allocator.free(num);
+        try id_list.appendSlice(allocator, num);
+    }
+    const not_in = try std.fmt.allocPrint(allocator, " WHERE id NOT IN ({s})", .{id_list.items});
+    defer allocator.free(not_in);
+
+    try db.debug_execute(
+        \\CREATE TABLE documents_new (
+        \\    id INTEGER PRIMARY KEY,
+        \\    relative_path TEXT NOT NULL UNIQUE
+        \\)
+    );
+    const insert_docs = try std.fmt.allocPrint(allocator, "INSERT INTO documents_new (id, relative_path) SELECT id, relative_path FROM documents{s}", .{not_in});
+    defer allocator.free(insert_docs);
+    try db.debug_execute(insert_docs);
+    try db.debug_execute("DROP TABLE documents");
+    try db.debug_execute("ALTER TABLE documents_new RENAME TO documents");
+
+    const chunks_exist = db.query_single(allocator, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks' LIMIT 1") catch null;
+    if (chunks_exist != null) {
+        try db.debug_execute(
+            \\CREATE TABLE chunks_new (
+            \\    id INTEGER PRIMARY KEY,
+            \\    document_id INTEGER NOT NULL,
+            \\    chunk_index INTEGER NOT NULL,
+            \\    start_line INTEGER NOT NULL,
+            \\    end_line INTEGER NOT NULL,
+            \\    occurrences BLOB NOT NULL
+            \\)
+        );
+        try db.debug_execute(
+            \\INSERT INTO chunks_new SELECT c.* FROM chunks c JOIN documents d ON c.document_id = d.id
+        );
+        try db.debug_execute("DROP TABLE chunks");
+        try db.debug_execute("ALTER TABLE chunks_new RENAME TO chunks");
+    }
+
+    const mentions_exist = db.query_single(allocator, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mentions' LIMIT 1") catch null;
+    if (mentions_exist != null) {
+        try db.debug_execute(
+            \\CREATE TABLE mentions_new (
+            \\    chunk_id INTEGER NOT NULL,
+            \\    symbol_id INTEGER NOT NULL,
+            \\    role INTEGER NOT NULL,
+            \\    PRIMARY KEY (chunk_id, symbol_id, role)
+            \\)
+        );
+        try db.debug_execute(
+            \\INSERT INTO mentions_new (chunk_id, symbol_id, role)
+            \\SELECT m.chunk_id, m.symbol_id, m.role
+            \\FROM mentions m
+            \\JOIN chunks c ON c.id = m.chunk_id
+        );
+        try db.debug_execute("DROP TABLE mentions");
+        try db.debug_execute("ALTER TABLE mentions_new RENAME TO mentions");
+    }
+
+    const defn_exist = db.query_single(allocator, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='defn_enclosing_ranges' LIMIT 1") catch null;
+    if (defn_exist != null) {
+        try db.debug_execute(
+            \\CREATE TABLE defn_enclosing_ranges_new (
+            \\    id INTEGER PRIMARY KEY,
+            \\    document_id INTEGER NOT NULL,
+            \\    symbol_id INTEGER NOT NULL,
+            \\    start_line INTEGER NOT NULL,
+            \\    start_char INTEGER NOT NULL,
+            \\    end_line INTEGER NOT NULL,
+            \\    end_char INTEGER NOT NULL
+            \\)
+        );
+        try db.debug_execute(
+            \\INSERT INTO defn_enclosing_ranges_new (
+            \\    id, document_id, symbol_id, start_line, start_char, end_line, end_char
+            \\)
+            \\SELECT d.id, d.document_id, d.symbol_id, d.start_line, d.start_char, d.end_line, d.end_char
+            \\FROM defn_enclosing_ranges d
+            \\JOIN documents doc ON doc.id = d.document_id
+        );
+        try db.debug_execute("DROP TABLE defn_enclosing_ranges");
+        try db.debug_execute("ALTER TABLE defn_enclosing_ranges_new RENAME TO defn_enclosing_ranges");
+    }
+
+    try db.debug_execute(
+        \\CREATE TABLE global_symbols_new (
+        \\    id INTEGER PRIMARY KEY,
+        \\    symbol TEXT NOT NULL UNIQUE,
+        \\    display_name TEXT,
+        \\    kind INTEGER
+        \\)
+    );
+    try db.debug_execute(
+        \\INSERT INTO global_symbols_new (id, symbol, display_name, kind)
+        \\SELECT g.id, g.symbol, g.display_name, g.kind
+        \\FROM global_symbols g
+        \\WHERE EXISTS (SELECT 1 FROM defn_enclosing_ranges d WHERE d.symbol_id = g.id)
+        \\   OR EXISTS (SELECT 1 FROM mentions m WHERE m.symbol_id = g.id)
+    );
+    try db.debug_execute("DROP TABLE global_symbols");
+    try db.debug_execute("ALTER TABLE global_symbols_new RENAME TO global_symbols");
+
+    if (mentions_exist != null) {
+        try db.debug_execute(
+            \\CREATE TABLE mentions_new (
+            \\    chunk_id INTEGER NOT NULL,
+            \\    symbol_id INTEGER NOT NULL,
+            \\    role INTEGER NOT NULL,
+            \\    PRIMARY KEY (chunk_id, symbol_id, role)
+            \\)
+        );
+        try db.debug_execute(
+            \\INSERT INTO mentions_new (chunk_id, symbol_id, role)
+            \\SELECT m.chunk_id, m.symbol_id, m.role
+            \\FROM mentions m
+            \\JOIN global_symbols g ON g.id = m.symbol_id
+        );
+        try db.debug_execute("DROP TABLE mentions");
+        try db.debug_execute("ALTER TABLE mentions_new RENAME TO mentions");
+    }
+
+    if (defn_exist != null) {
+        try db.debug_execute(
+            \\CREATE TABLE defn_enclosing_ranges_new (
+            \\    id INTEGER PRIMARY KEY,
+            \\    document_id INTEGER NOT NULL,
+            \\    symbol_id INTEGER NOT NULL,
+            \\    start_line INTEGER NOT NULL,
+            \\    start_char INTEGER NOT NULL,
+            \\    end_line INTEGER NOT NULL,
+            \\    end_char INTEGER NOT NULL
+            \\)
+        );
+        try db.debug_execute(
+            \\INSERT INTO defn_enclosing_ranges_new (
+            \\    id, document_id, symbol_id, start_line, start_char, end_line, end_char
+            \\)
+            \\SELECT d.id, d.document_id, d.symbol_id, d.start_line, d.start_char, d.end_line, d.end_char
+            \\FROM defn_enclosing_ranges d
+            \\JOIN global_symbols g ON g.id = d.symbol_id
+        );
+        try db.debug_execute("DROP TABLE defn_enclosing_ranges");
+        try db.debug_execute("ALTER TABLE defn_enclosing_ranges_new RENAME TO defn_enclosing_ranges");
+    }
+}
+
+fn postprocess_index(allocator: std.mem.Allocator, db_path: []const u8, keep_external: ?bool, exclude_globs: []const []const u8) !void {
     var db = try sql.Db.open(db_path);
     defer db.close();
 
@@ -351,6 +520,7 @@ fn postprocess_index(allocator: std.mem.Allocator, db_path: []const u8, keep_ext
         break :blk false;
     };
 
+    try prune_excluded_documents(allocator, &db, exclude_globs);
     try trim_unused_columns(&db, effective);
     try trim_mentions_to_known_symbols(allocator, &db);
     try trim_defn_to_known_symbols(allocator, &db);
@@ -469,7 +639,7 @@ pub fn index_workers() usize {
     return default_index_workers();
 }
 
-fn index_one_ts_project(allocator: std.mem.Allocator, root: []const u8, proj: []const u8, work_dir: []const u8, node_options: ?[]const u8) !struct { label: []const u8, db_path: ?[]const u8, error_msg: ?[]const u8 } {
+fn index_one_ts_project(allocator: std.mem.Allocator, root: []const u8, proj: []const u8, work_dir: []const u8, node_options: ?[]const u8, exclude_globs: []const []const u8) !struct { label: []const u8, db_path: ?[]const u8, error_msg: ?[]const u8 } {
     try cache.mkdir_p(allocator, work_dir);
 
     const label = if (std.mem.eql(u8, proj, ".")) try allocator.dupe(u8, ".") else try allocator.dupe(u8, proj);
@@ -506,7 +676,7 @@ fn index_one_ts_project(allocator: std.mem.Allocator, root: []const u8, proj: []
     }
 
     const work_db = try std.fs.path.join(allocator, &.{ work_dir, "index.db" });
-    try convert_scip_to_db(allocator, part_scip, work_db);
+    try convert_scip_to_db(allocator, part_scip, work_db, exclude_globs);
 
     return .{ .label = label, .db_path = work_db, .error_msg = null };
 }
@@ -570,6 +740,12 @@ pub fn index_project(allocator: std.mem.Allocator, root: []const u8, lang: proje
     const env = try indexer_env(allocator, root_resolved);
     defer allocator.free(env);
 
+    const exclude_globs = try exclude_globs_mod.resolve_exclude_globs(allocator, root_resolved);
+    defer {
+        for (exclude_globs) |g| allocator.free(g);
+        allocator.free(exclude_globs);
+    }
+
     if (lang == .typescript) {
         const projects = try typescript_projects(allocator, root_resolved);
         defer {
@@ -577,7 +753,7 @@ pub fn index_project(allocator: std.mem.Allocator, root: []const u8, lang: proje
             allocator.free(projects);
         }
 
-        return try index_typescript(allocator, root_resolved, cache_dir, projects, env, replace);
+        return try index_typescript(allocator, root_resolved, cache_dir, projects, env, replace, exclude_globs);
     }
 
     // Python or other languages
@@ -600,7 +776,7 @@ pub fn index_project(allocator: std.mem.Allocator, root: []const u8, lang: proje
     }
 
     const out = try cache.index_db_path(allocator, cache_dir, replace);
-    try convert_scip_to_db(allocator, index_scip, out);
+    try convert_scip_to_db(allocator, index_scip, out, exclude_globs);
 
     if (log) {
         try log_index_complete(allocator, out, @tagName(lang), null, 0);
@@ -609,7 +785,7 @@ pub fn index_project(allocator: std.mem.Allocator, root: []const u8, lang: proje
     return out;
 }
 
-fn index_typescript(allocator: std.mem.Allocator, root: []const u8, cache_dir: []const u8, projects: []const []const u8, node_options: ?[]const u8, replace: bool) ![]const u8 {
+fn index_typescript(allocator: std.mem.Allocator, root: []const u8, cache_dir: []const u8, projects: []const []const u8, node_options: ?[]const u8, replace: bool, exclude_globs: []const []const u8) ![]const u8 {
     const output_db = try cache.index_db_path(allocator, cache_dir, replace);
     const workers = index_workers();
     const use_parallel = projects.len > 1 and workers > 1;
@@ -636,7 +812,7 @@ fn index_typescript(allocator: std.mem.Allocator, root: []const u8, cache_dir: [
             const work_dir = try std.fmt.allocPrint(allocator, "tmp/part-{d}", .{idx + 1});
             defer allocator.free(work_dir);
 
-            const result = try index_one_ts_project(allocator, root, proj, work_dir, node_options);
+            const result = try index_one_ts_project(allocator, root, proj, work_dir, node_options, exclude_globs);
             defer allocator.free(result.label);
             if (result.error_msg) |msg| {
                 defer allocator.free(msg);
@@ -663,7 +839,7 @@ fn index_typescript(allocator: std.mem.Allocator, root: []const u8, cache_dir: [
             const work_dir = try std.fmt.allocPrint(allocator, "tmp/part-{d}", .{idx + 1});
             defer allocator.free(work_dir);
 
-            const result = try index_one_ts_project(allocator, root, proj, work_dir, node_options);
+            const result = try index_one_ts_project(allocator, root, proj, work_dir, node_options, exclude_globs);
             defer allocator.free(result.label);
 
             if (result.error_msg) |msg| {

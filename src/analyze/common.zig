@@ -49,11 +49,16 @@ pub fn file_pair_noise(file1: []const u8, file2: []const u8, include_tests: bool
     return is_test_path(file1) or is_test_path(file2);
 }
 
+pub fn is_generated_analyze_path(relative_path: []const u8) bool {
+    const p = relative_path;
+    if (std.mem.indexOf(u8, p, "/types/prisma/") != null) return true;
+    return std.mem.endsWith(u8, p, "types/resolvers.ts");
+}
+
 pub fn analyze_noise(path: []const u8, symbol: []const u8, include_tests: bool) bool {
     if (!include_tests and is_test_path(path)) return true;
+    if (is_generated_analyze_path(path)) return true;
     if (std.mem.startsWith(u8, symbol, "_")) return true;
-    if (std.mem.endsWith(u8, path, "types/resolvers.ts")) return true;
-    if (std.mem.endsWith(u8, path, "types/prisma/index.ts")) return true;
     return false;
 }
 

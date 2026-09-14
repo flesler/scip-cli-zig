@@ -256,6 +256,7 @@ pub fn run_all(
     limit: usize,
     priorities: ?[]const sections.Priority,
     budget: *sections.RowBudget,
+    check_keys: ?[]const []const u8,
 ) ![]sections.RenderedSection {
     bind_symbol_id = symbol_id;
 
@@ -267,5 +268,5 @@ pub fn run_all(
         .{ .key = "def_context", .priority = .low, .title = "Definition context", .run = wrap_symbol0(def_context) },
     };
 
-    return try sections.run_checks(allocator, &checks, db, limit, priorities, true, null, budget);
+    return try sections.run_checks(allocator, &checks, db, limit, priorities, true, null, budget, check_keys);
 }

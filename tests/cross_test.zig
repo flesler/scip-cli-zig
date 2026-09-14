@@ -15,6 +15,9 @@ const TypeOpts = "Opts";
 const TypeErrorCode = "ErrorCode";
 const MutationAggregateFile = "src/models/MutationAggregate.ts";
 const FieldErrorCode = "errorCode";
+const ExcludeSpecFile = "src/__tests__/fixtureOnly.spec.ts";
+const FnFixtureOnlyHelper = "fixtureOnlyHelper";
+const DefaultExcludeGlobs = [_][]const u8{ "**/__tests__/**", "**/*.spec.ts", "**/*.test.ts" };
 
 fn c_path_z(allocator: std.mem.Allocator, path: []const u8) ![:0]u8 {
     const z = try allocator.allocSentinel(u8, path.len, 0);
@@ -271,6 +274,7 @@ const parity_cases = [_]CompareCase{
     .{ .name = "analyze_high", .args = &.{ "analyze", "--priority", "high", "--limit", "5" }, .compare_stdout = true },
     .{ .name = "analyze_file", .args = &.{ "analyze", HelperFile, "--priority", "high", "--limit", "3" }, .compare_stdout = true },
     .{ .name = "analyze_symbol", .args = &.{ "analyze", FnGreet, "--priority", "high", "--limit", "3" }, .compare_stdout = true },
+    .{ .name = "analyze_check_dead_files", .args = &.{ "analyze", "--check", "dead_files", "--limit", "5" }, .compare_stdout = true },
 };
 
 fn repo_root(allocator: std.mem.Allocator) ![]const u8 {
@@ -575,6 +579,87 @@ test "search dedupes collapsed type literal fields" {
     }
     try testing.expect(has_real_type);
     try testing.expect(has_aggregate_field);
+}
+
+test "cross-comparison reindex exclude globs" {
+    const allocator = testing.allocator;
+
+    const root = try repo_root(allocator);
+    defer allocator.free(root);
+    const zig_binary = try std.fs.path.join(allocator, &.{ root, "zig-out", "bin", "scip-cli" });
+    defer allocator.free(zig_binary);
+    const python_binary = resolvePythonCLI(allocator) catch {
+        std.debug.print("Python scip-cli not found, skipping\n", .{});
+        return;
+    };
+    defer allocator.free(python_binary);
+
+    const tmp_base = "tests/cross";
+    const tmp_abs = try std.fs.path.join(allocator, &.{ root, tmp_base });
+    defer allocator.free(tmp_abs);
+    try mkdir_p(allocator, tmp_abs);
+
+    const py_setup = try setupFixture(allocator, tmp_base, "exclude-py");
+    defer allocator.free(py_setup.fixture);
+    defer allocator.free(py_setup.home);
+
+    const zig_setup = try setupFixture(allocator, tmp_base, "exclude-zig");
+    defer allocator.free(zig_setup.fixture);
+    defer allocator.free(zig_setup.home);
+
+    var py_session = Session{
+        .fixture_dir = py_setup.fixture,
+        .home_dir = py_setup.home,
+        .python_binary = python_binary,
+        .zig_binary = zig_binary,
+        .allocator = allocator,
+    };
+
+    var zig_session = Session{
+        .fixture_dir = zig_setup.fixture,
+        .home_dir = zig_setup.home,
+        .python_binary = python_binary,
+        .zig_binary = zig_binary,
+        .allocator = allocator,
+    };
+
+    const exclude_args = [_][]const u8{
+        "reindex",
+        "--exclude",
+        DefaultExcludeGlobs[0],
+        "--exclude",
+        DefaultExcludeGlobs[1],
+        "--exclude",
+        DefaultExcludeGlobs[2],
+    };
+
+    const py_reindex = try py_session.runPython(&exclude_args);
+    defer allocator.free(py_reindex.stdout);
+    defer allocator.free(py_reindex.stderr);
+    if (py_reindex.code != 0) {
+        std.debug.print("Python exclude reindex failed: {s}\n", .{py_reindex.stderr});
+        return;
+    }
+
+    const zig_reindex = try zig_session.runZig(&exclude_args);
+    defer allocator.free(zig_reindex.stdout);
+    defer allocator.free(zig_reindex.stderr);
+    try testing.expect(zig_reindex.code == 0);
+
+    try compareCLIs(&py_session, allocator, .{
+        .name = "symbols_after_exclude",
+        .args = &.{ "symbols", HelperFile, "--limit", "10" },
+        .compare_stdout = true,
+    });
+
+    const py_search = try py_session.runPython(&.{ "search", FnFixtureOnlyHelper, "--limit", "5" });
+    defer allocator.free(py_search.stdout);
+    defer allocator.free(py_search.stderr);
+    const zig_search = try zig_session.runZig(&.{ "search", FnFixtureOnlyHelper, "--limit", "5" });
+    defer allocator.free(zig_search.stdout);
+    defer allocator.free(zig_search.stderr);
+    try testing.expect(py_search.code != 0);
+    try testing.expect(zig_search.code != 0);
 }
 
 test "cross-comparison reindex --with-external" {

@@ -65,12 +65,18 @@ pub fn run_project(
     include_tests: bool,
     scope: ?[]const u8,
     priority_arg: ?[]const u8,
+    check_args: ?[]const []const u8,
 ) !void {
     const priorities = try sections.parse_priorities(allocator, priority_arg);
     defer if (priorities) |p| allocator.free(p);
+    const check_keys = try sections.parse_checks(allocator, check_args);
+    defer if (check_keys) |keys| {
+        for (keys) |k| allocator.free(k);
+        allocator.free(keys);
+    };
 
     var budget = sections.RowBudget.init(limit);
-    const rendered = try project.run_all(allocator, db, limit, include_tests, scope, priorities, &budget);
+    const rendered = try project.run_all(allocator, db, limit, include_tests, scope, priorities, &budget, check_keys);
     defer sections.free_sections(allocator, rendered);
     print_sections(io, rendered);
 }
@@ -85,6 +91,7 @@ pub fn run_for_target(
     priority_arg: ?[]const u8,
     target: []const u8,
     path_scope: ?[]const u8,
+    check_args: ?[]const []const u8,
 ) !void {
     const resolved = targets.resolve_analyze_target(allocator, db, target, project_root, path_scope) catch |err| switch (err) {
         error.AmbiguousFile => {
@@ -108,6 +115,11 @@ pub fn run_for_target(
 
     const priorities = try sections.parse_priorities(allocator, priority_arg);
     defer if (priorities) |p| allocator.free(p);
+    const check_keys = try sections.parse_checks(allocator, check_args);
+    defer if (check_keys) |keys| {
+        for (keys) |k| allocator.free(k);
+        allocator.free(keys);
+    };
 
     var budget = sections.RowBudget.init(limit);
     var combined: std.ArrayList(sections.RenderedSection) = .empty;
@@ -116,7 +128,7 @@ pub fn run_for_target(
     switch (resolved.kind) {
         .dir => {
             const scope = resolved.scope.?;
-            const proj = try project.run_all(allocator, db, limit, include_tests, scope, priorities, &budget);
+            const proj = try project.run_all(allocator, db, limit, include_tests, scope, priorities, &budget, check_keys);
             try append_owned_sections(allocator, &combined, proj);
 
             const all_files = try targets.list_dir_files(allocator, db, scope, include_tests);
@@ -148,17 +160,17 @@ pub fn run_for_target(
 
             for (files) |path| {
                 if (budget.exhausted()) break;
-                const file_secs = try file_checks.run_all_sections_only(allocator, db, path, limit, priorities, &budget);
+                const file_secs = try file_checks.run_all_sections_only(allocator, db, path, limit, priorities, &budget, check_keys);
                 try append_owned_sections(allocator, &combined, file_secs);
             }
         },
         .file => {
             const scope = resolved.scope.?;
             const file_include = if (common.is_test_path(scope)) true else include_tests;
-            const proj = try project.run_all(allocator, db, limit, file_include, scope, priorities, &budget);
+            const proj = try project.run_all(allocator, db, limit, file_include, scope, priorities, &budget, check_keys);
             try append_owned_sections(allocator, &combined, proj);
             if (!budget.exhausted()) {
-                const file_secs = try file_checks.run_all(allocator, db, scope, limit, priorities, &budget);
+                const file_secs = try file_checks.run_all(allocator, db, scope, limit, priorities, &budget, check_keys);
                 try append_owned_sections(allocator, &combined, file_secs);
             }
         },
@@ -168,7 +180,7 @@ pub fn run_for_target(
                 allocator.free(sym.symbol);
                 allocator.free(sym.display_name);
             }
-            const rendered = try symbol_checks.run_all(allocator, db, sym.id, limit, priorities, &budget);
+            const rendered = try symbol_checks.run_all(allocator, db, sym.id, limit, priorities, &budget, check_keys);
             try append_owned_sections(allocator, &combined, rendered);
         },
     }
@@ -188,10 +200,11 @@ pub fn run_all(
     priority_arg: ?[]const u8,
     target: ?[]const u8,
     path_scope: ?[]const u8,
+    check_args: ?[]const []const u8,
 ) !void {
     if (target) |t| {
-        try run_for_target(allocator, io, db, project_root, limit, include_tests, priority_arg, t, path_scope);
+        try run_for_target(allocator, io, db, project_root, limit, include_tests, priority_arg, t, path_scope, check_args);
         return;
     }
-    try run_project(allocator, io, db, limit, include_tests, null, priority_arg);
+    try run_project(allocator, io, db, limit, include_tests, null, priority_arg, check_args);
 }
