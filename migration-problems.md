@@ -291,6 +291,20 @@
 - **Fix:** Manual JSON writer (same pattern as old `exclude.zig`); `var tmp`; separate `const` arrays before `.set`; `defer updated.deinit` on `apply_metadata_updates` return values; pin cross-test reference to `2.9.0`.
 - **Lesson:** Port unified `metadata.json` before touching reindex behavior — scope/exclude wrappers stay thin delegates.
 
+### 66. v2.9.1 elapsed time — `std.time.Timer` missing on pinned 0.14
+
+- **Symptom:** `reindex.zig` used `std.time.Timer.start()`; `zig build test-cross` (ReleaseFast exe) failed: `root source file struct 'time' has no member named 'Timer'`. `zig build test` had looked green first (stale cache / different step graph).
+- **Cause:** This repo pins `minimum_zig_version = "0.14.0"`; `std/time.zig` there is only epoch constants — no monotonic timer API. Agents trained on 0.13+ docs assume `Timer`.
+- **Fix:** `#include <time.h>` in `scip_cli_c.h`; `clock_gettime(CLOCK_MONOTONIC, …)` helper in `reindex.zig`.
+- **Lesson:** For wall-clock timing on 0.14, use libc or read the actual `std.time` source — don't port from newer Zig snippets.
+
+### 67. v2.9.1 cross-test version pin — import outside module path
+
+- **Symptom:** `tests/cross_test.zig` `@import("../src/version.zig")` → `import of file outside module path`.
+- **Cause:** Zig build modules are closed; test root (`tests/cross_test.zig`) cannot reach `src/` via relative import unless `build.zig` wires a module (`addImport("version", …)`).
+- **Fix:** Create `version_mod` in `build.zig`; `const scip_version = @import("version").version` in cross tests (drops hardcoded `"2.9.0"` string).
+- **Lesson:** Any shared constant used by both `src/` and `tests/` needs an explicit `build.zig` module edge — not a filesystem-relative `@import`.
+
 ---
 
 ## Meta
