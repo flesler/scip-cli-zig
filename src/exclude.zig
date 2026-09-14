@@ -1,97 +1,35 @@
 const std = @import("std");
-const c = @import("c");
-const cache = @import("cache.zig");
 const config = @import("config.zig");
-
-pub const EXCLUDE_FILENAME = "index-exclude.json";
-
-fn read_file(allocator: std.mem.Allocator, path: []const u8) !?[]const u8 {
-    const path_z = try allocator.allocSentinel(u8, path.len, 0);
-    @memcpy(path_z[0..path.len], path);
-    defer allocator.free(path_z);
-
-    const file = c.fopen(path_z.ptr, "rb");
-    if (file == null) return null;
-    defer _ = c.fclose(file);
-
-    _ = c.fseek(file, 0, c.SEEK_END);
-    const size = c.ftell(file);
-    if (size < 0) return null;
-    _ = c.fseek(file, 0, c.SEEK_SET);
-
-    const buf = try allocator.alloc(u8, @intCast(size));
-    const read_size = c.fread(buf.ptr, 1, @intCast(size), file);
-    if (read_size != @as(c_uint, @intCast(size))) {
-        allocator.free(buf);
-        return null;
-    }
-    return buf;
-}
+const metadata = @import("metadata.zig");
 
 pub fn load_persisted_exclude_globs(allocator: std.mem.Allocator, project_root: []const u8) ![]const []const u8 {
-    const cache_dir = try cache.get_cache_dir(allocator, project_root);
-    defer allocator.free(cache_dir);
-    const path = try std.fs.path.join(allocator, &.{ cache_dir, EXCLUDE_FILENAME });
-    defer allocator.free(path);
+    var loaded = try metadata.load_metadata(allocator, project_root);
+    defer loaded.deinit(allocator);
 
-    const content = read_file(allocator, path) catch return &.{};
-    if (content == null) return &.{};
-    defer allocator.free(content.?);
-
-    const parsed = std.json.parseFromSlice(std.json.Value, allocator, content.?, .{}) catch return &.{};
-    defer parsed.deinit();
-
-    if (parsed.value != .object) return &.{};
-    const globs_val = parsed.value.object.get("globs") orelse return &.{};
-    if (globs_val != .array) return &.{};
+    if (loaded.exclude_globs == null or loaded.exclude_globs.?.len == 0) {
+        return &.{};
+    }
 
     var out: std.ArrayList([]const u8) = .empty;
     errdefer out.deinit(allocator);
-    for (globs_val.array.items) |item| {
-        if (item != .string) continue;
-        try out.append(allocator, try allocator.dupe(u8, item.string));
+    for (loaded.exclude_globs.?) |glob| {
+        try out.append(allocator, try allocator.dupe(u8, glob));
     }
     return try out.toOwnedSlice(allocator);
 }
 
 pub fn save_persisted_exclude_globs(allocator: std.mem.Allocator, project_root: []const u8, globs: ?[]const []const u8) !void {
-    const cache_dir = try cache.get_cache_dir(allocator, project_root);
-    defer allocator.free(cache_dir);
-    const path = try std.fs.path.join(allocator, &.{ cache_dir, EXCLUDE_FILENAME });
-    defer allocator.free(path);
+    var current = try metadata.load_metadata(allocator, project_root);
+    defer current.deinit(allocator);
 
-    const items = globs orelse &[_][]const u8{};
-    if (items.len == 0) {
-        cache.remove_file(path);
-        return;
-    }
+    const exclude_globs: ?[]const []const u8 = if (globs != null and globs.?.len > 0) globs else null;
 
-    try cache.mkdir_p(allocator, cache_dir);
-
-    var body: std.ArrayList(u8) = .empty;
-    defer body.deinit(allocator);
-    try body.appendSlice(allocator, "{\n  \"globs\": [\n");
-    for (items, 0..) |glob, idx| {
-        if (idx > 0) try body.appendSlice(allocator, ",\n");
-        try body.appendSlice(allocator, "    \"");
-        for (glob) |ch| {
-            if (ch == '"' or ch == '\\') try body.append(allocator, '\\');
-            try body.append(allocator, ch);
-        }
-        try body.append(allocator, '"');
-    }
-    try body.appendSlice(allocator, "\n  ]\n}\n");
-    const with_newline = try body.toOwnedSlice(allocator);
-    defer allocator.free(with_newline);
-
-    const path_z = try allocator.allocSentinel(u8, path.len, 0);
-    @memcpy(path_z[0..path.len], path);
-    defer allocator.free(path_z);
-
-    const file = c.fopen(path_z.ptr, "wb");
-    if (file == null) return error.FileOpenFailed;
-    defer _ = c.fclose(file);
-    _ = c.fwrite(with_newline.ptr, 1, with_newline.len, file);
+    try metadata.save_metadata(allocator, project_root, .{
+        .scope_paths = current.scope_paths,
+        .exclude_globs = exclude_globs,
+    });
+    current.scope_paths = null;
+    current.exclude_globs = null;
 }
 
 pub fn resolve_exclude_globs(allocator: std.mem.Allocator, project_root: []const u8) ![]const []const u8 {

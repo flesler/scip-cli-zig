@@ -174,7 +174,7 @@ fn normalize(allocator: std.mem.Allocator, s: []const u8) ![]const u8 {
     return std.mem.join(allocator, "\n", lines.items);
 }
 
-const expected_python_version = "2.8.0";
+const expected_python_version = "2.9.0";
 
 fn pythonCliVersionOk(allocator: std.mem.Allocator, binary: []const u8) bool {
     const run_res = std.process.run(allocator, testing.io, .{
@@ -441,7 +441,7 @@ test "cross-comparison version" {
     try testing.expect(py_ver.code == 0);
     try testing.expect(zig_ver.code == 0);
     try testing.expect(std.mem.indexOf(u8, py_ver.stdout, expected_python_version) != null);
-    try testing.expect(std.mem.indexOf(u8, zig_ver.stdout, "2.8.0") != null);
+    try testing.expect(std.mem.indexOf(u8, zig_ver.stdout, "2.9.0") != null);
 }
 
 test "cross-comparison parity cases" {

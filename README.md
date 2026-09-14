@@ -4,7 +4,7 @@
 
 Zig implementation of [scip-cli](https://github.com/flesler/scip-cli) — fast code intelligence via SCIP indexes for TypeScript/JavaScript and Python (Go/Rust indexing not ported yet).
 
-Feature and CLI output parity with upstream **scip-cli 2.8.0** (Python reference). Cross-language integration tests compare stdout/stderr/exit codes against `scip-cli` on PATH.
+Feature and CLI output parity with upstream **scip-cli 2.9.0** (Python reference). Cross-language integration tests compare stdout/stderr/exit codes against `scip-cli` on PATH.
 
 ## Why
 
@@ -17,9 +17,9 @@ AI agents waste tokens on grep and file scanning. scip-cli gives precise, type-a
 ```bash
 git clone https://github.com/flesler/scip-cli-zig
 cd scip-cli-zig
-git checkout v2.8.0          # optional pin
+git checkout v2.9.0          # optional pin
 zig build -Doptimize=ReleaseFast
-./zig-out/bin/scip-cli --version   # must show scip-cli 2.8.0
+./zig-out/bin/scip-cli --version   # must show scip-cli 2.9.0
 ```
 
 Or download a release binary from [GitHub Releases](https://github.com/flesler/scip-cli-zig/releases).
@@ -29,7 +29,7 @@ The built binary is named `scip-cli` — rename or symlink to `scip-cli-zig` so 
 **Zig package manager** (no central registry; source fetch only):
 
 ```bash
-zig fetch --save=scipcli git+https://github.com/flesler/scip-cli-zig/#v2.8.0
+zig fetch --save=scipcli git+https://github.com/flesler/scip-cli-zig/#v2.9.0
 ```
 
 `build.zig.zon` defines the hashed tarball (`third_party/` includes vendored SQLite). Usual install path is clone + `zig build`.
@@ -89,7 +89,7 @@ Hooks and `scripts/{test,publish}.sh` source `scripts/dev-env.sh`, which resets 
 
 Release: `scripts/publish.sh patch` (or `minor` / `major`) — test, version bump (`src/version.zig` + `build.zig.zon`), tag, push, GitHub release + Linux binary, smoke-build from tag.
 
-**Cross-language parity:** `tests/cross_test.zig` runs the same commands against PyPI `scip-cli==2.8.0` and `zig-out/bin/scip-cli` on the shared `typescript-project` fixture.
+**Cross-language parity:** `tests/cross_test.zig` runs the same commands against PyPI `scip-cli==2.9.0` and `zig-out/bin/scip-cli` on the shared `typescript-project` fixture.
 
 ### Supported projects
 
@@ -113,7 +113,7 @@ npm install -g @sourcegraph/scip-python
 
 ### Python / `test-cross`
 
-This repo is Zig-only for build and hooks. Python appears only for **cross-comparison tests** (`zig build test-cross`), which diff output against PyPI `scip-cli==2.8.0` on PATH (`pip install scip-cli==2.8.0`). Requires Node.js + `npx` for the shared fixture index.
+This repo is Zig-only for build and hooks. Python appears only for **cross-comparison tests** (`zig build test-cross`), which diff output against PyPI `scip-cli==2.9.0` on PATH (`pip install scip-cli==2.9.0`). Requires Node.js + `npx` for the shared fixture index.
 
 ## License
 

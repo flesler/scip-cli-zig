@@ -284,6 +284,13 @@
 - **Lesson:** 0.17 removed ambient `std.Io`, not subprocess support; tests get `testing.io`. Long-running harnesses may still prefer `c.system()` + absolute redirects (#25).
 
 
+### 65. v2.9.0 metadata.json port — Zig 0.17 test/stdlib traps
+
+- **Symptom:** `metadata.zig` unit tests failed to compile: `Dir.realpathAlloc` / `makePath` removed; `std.process.setEnv` gone; `std.json.ObjectMap.init(allocator)` now wants 3 args; `const tmp` breaks `tmp.cleanup()`; `.{ .set = &[_][]const u8{...} }` parses as array init on `ListUpdate`.
+- **Blindside:** Python `test_metadata.py` uses `tmp_path` + real cache layout; Zig tests must set `SCIP_CLI_CACHE` via `c.setenv` and construct project root from `tmp.sub_path` (`.zig-cache/tmp/{s}`).
+- **Fix:** Manual JSON writer (same pattern as old `exclude.zig`); `var tmp`; separate `const` arrays before `.set`; `defer updated.deinit` on `apply_metadata_updates` return values; pin cross-test reference to `2.9.0`.
+- **Lesson:** Port unified `metadata.json` before touching reindex behavior — scope/exclude wrappers stay thin delegates.
+
 ---
 
 ## Meta

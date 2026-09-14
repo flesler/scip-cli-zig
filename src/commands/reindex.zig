@@ -6,7 +6,7 @@ const cache = @import("../cache.zig");
 const indexing = @import("../indexing.zig");
 const paths = @import("../paths.zig");
 const scope = @import("../scope.zig");
-const exclude = @import("../exclude.zig");
+const metadata = @import("../metadata.zig");
 
 pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const root_lang = try project.find_project_root_and_language(allocator, null);
@@ -28,6 +28,8 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
     }
 
     var with_external = false;
+    var fresh = false;
+    var exclude_specified = false;
     var exclude_args: std.ArrayList([]const u8) = .empty;
     defer {
         for (exclude_args.items) |e| allocator.free(e);
@@ -52,12 +54,15 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
             }
             try tsconfig_args.append(allocator, try allocator.dupe(u8, args[i]));
         } else if (std.mem.eql(u8, arg, "--exclude")) {
+            exclude_specified = true;
             i += 1;
-            if (i >= args.len) {
-                std.debug.print("Error: --exclude requires a value\n", .{});
-                std.process.exit(1);
+            while (i < args.len and !std.mem.startsWith(u8, args[i], "--")) {
+                try exclude_args.append(allocator, try allocator.dupe(u8, args[i]));
+                i += 1;
             }
-            try exclude_args.append(allocator, try allocator.dupe(u8, args[i]));
+            continue;
+        } else if (std.mem.eql(u8, arg, "--fresh")) {
+            fresh = true;
         } else if (std.mem.eql(u8, arg, "--with-external")) {
             with_external = true;
         }
@@ -87,6 +92,7 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
         std.process.exit(1);
     }
 
+    var scope_update: metadata.ListUpdate = .unset;
     if (path_args.items.len > 0) {
         var scope_paths: std.ArrayList([]const u8) = .empty;
         defer {
@@ -101,7 +107,7 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
             }
         }
 
-        try scope.save_index_scope(allocator, root, scope_paths.items);
+        scope_update = .{ .set = scope_paths.items };
 
         var joined: std.ArrayList([]const u8) = .empty;
         defer joined.deinit(allocator);
@@ -114,23 +120,25 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
         defer allocator.free(joined_str);
 
         std.debug.print("Index scope: {s}\n", .{joined_str});
-        std.debug.print("Warning: scoped reindex replaces the cache with only these projects; run reindex with no --path/--tsconfig to restore the full index\n", .{});
-    } else {
-        try scope.save_index_scope(allocator, root, null);
+        std.debug.print("Warning: scoped reindex replaces the cache with only these projects; run reindex --fresh to restore the full index\n", .{});
     }
 
-    if (exclude_args.items.len > 0) {
-        try exclude.save_persisted_exclude_globs(allocator, root, exclude_args.items);
-        var joined: std.ArrayList(u8) = .empty;
-        defer joined.deinit(allocator);
-        for (exclude_args.items, 0..) |glob, idx| {
-            if (idx > 0) try joined.appendSlice(allocator, ", ");
-            try joined.appendSlice(allocator, glob);
+    var exclude_update: metadata.ListUpdate = .unset;
+    if (exclude_specified) {
+        exclude_update = .{ .set = exclude_args.items };
+        if (exclude_args.items.len > 0) {
+            var joined: std.ArrayList(u8) = .empty;
+            defer joined.deinit(allocator);
+            for (exclude_args.items, 0..) |glob, idx| {
+                if (idx > 0) try joined.appendSlice(allocator, ", ");
+                try joined.appendSlice(allocator, glob);
+            }
+            std.debug.print("Index exclude: {s}\n", .{joined.items});
         }
-        std.debug.print("Index exclude: {s}\n", .{joined.items});
-    } else {
-        try exclude.save_persisted_exclude_globs(allocator, root, null);
     }
+
+    var result = try metadata.apply_metadata_updates(allocator, root, fresh, scope_update, exclude_update);
+    defer result.deinit(allocator);
 
     const cache_dir = try cache.get_cache_dir(allocator, root);
     defer allocator.free(cache_dir);
@@ -141,12 +149,12 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
 
     try cache.cleanup_in_progress_index(allocator, cache_dir);
 
-    const result = indexing.index_project(allocator, root, lang, cache_dir, true, false) catch {
+    const index_result = indexing.index_project(allocator, root, lang, cache_dir, true, false) catch {
         try cache.cleanup_in_progress_index(allocator, cache_dir);
         std.debug.print("Error: indexing failed\n", .{});
         std.process.exit(1);
     };
-    defer allocator.free(result);
+    defer allocator.free(index_result);
 
     const next_db = try cache.index_db_path(allocator, cache_dir, true);
     defer allocator.free(next_db);

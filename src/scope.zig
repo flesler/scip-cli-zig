@@ -1,8 +1,5 @@
 const std = @import("std");
-const c = @import("c");
-const cache = @import("cache.zig");
-
-pub const SCOPE_FILENAME = "index-scope.json";
+const metadata = @import("metadata.zig");
 
 pub const IndexScope = struct {
     paths: []const []const u8,
@@ -15,137 +12,34 @@ pub const IndexScope = struct {
     }
 };
 
-fn scope_path(allocator: std.mem.Allocator, project_root: []const u8) ![]const u8 {
-    const cache_dir = try cache.get_cache_dir(allocator, project_root);
-    defer allocator.free(cache_dir);
-    return std.fs.path.join(allocator, &.{ cache_dir, SCOPE_FILENAME });
-}
+pub fn load_index_scope(allocator: std.mem.Allocator, project_root: []const u8) !?IndexScope {
+    var loaded = try metadata.load_metadata(allocator, project_root);
+    defer loaded.deinit(allocator);
 
-fn c_path_z(allocator: std.mem.Allocator, path: []const u8) ![:0]u8 {
-    const z = try allocator.allocSentinel(u8, path.len, 0);
-    @memcpy(z[0..path.len], path);
-    return z;
-}
-
-fn read_file_content(allocator: std.mem.Allocator, path: []const u8) !?[]const u8 {
-    const path_z = try c_path_z(allocator, path);
-    defer allocator.free(path_z);
-
-    const file = c.fopen(path_z.ptr, "rb") orelse return null;
-    defer _ = c.fclose(file);
-
-    _ = c.fseek(file, 0, c.SEEK_END);
-    const size = c.ftell(file);
-    _ = c.fseek(file, 0, c.SEEK_SET);
-
-    const content = try allocator.alloc(u8, @as(usize, @intCast(size)));
-    const bytes_read = c.fread(content.ptr, 1, @as(usize, @intCast(size)), file);
-    if (bytes_read != @as(usize, @intCast(size))) {
-        allocator.free(content);
+    if (loaded.scope_paths == null or loaded.scope_paths.?.len == 0) {
         return null;
     }
-    return content;
-}
 
-fn write_file_content(allocator: std.mem.Allocator, path: []const u8, content: []const u8) !void {
-    const path_z = try c_path_z(allocator, path);
-    defer allocator.free(path_z);
-    const file = c.fopen(path_z.ptr, "wb") orelse return error.FileWriteFailed;
-    defer _ = c.fclose(file);
-
-    const written = c.fwrite(content.ptr, 1, content.len, file);
-    if (written != content.len) return error.FileWriteFailed;
-}
-
-fn c_remove(path: []const u8) void {
-    var buf: [4096]u8 = undefined;
-    if (path.len >= buf.len) return;
-    @memcpy(buf[0..path.len], path);
-    buf[path.len] = 0;
-    _ = c.remove(&buf);
-}
-
-fn c_mkdir_p(allocator: std.mem.Allocator, path: []const u8) !void {
-    const cmd = try std.fmt.allocPrint(allocator, "mkdir -p {s}", .{path});
-    defer allocator.free(cmd);
-    const cmd_z = try c_path_z(allocator, cmd);
-    defer allocator.free(cmd_z);
-    _ = c.system(cmd_z.ptr);
-}
-
-pub fn load_index_scope(allocator: std.mem.Allocator, project_root: []const u8) !?IndexScope {
-    const path = try scope_path(allocator, project_root);
-    defer allocator.free(path);
-
-    const content = (try read_file_content(allocator, path)) orelse return null;
-    defer allocator.free(content);
-
-    var parsed = std.json.parseFromSlice(std.json.Value, allocator, content, .{}) catch return null;
-    defer parsed.deinit();
-
-    const obj = switch (parsed.value) {
-        .object => |o| o,
-        else => return null,
-    };
-
-    const paths_value = obj.get("paths") orelse return null;
-    const paths_array = switch (paths_value) {
-        .array => |a| a,
-        else => return null,
-    };
-
-    if (paths_array.items.len == 0) return null;
-
-    var paths = try allocator.alloc([]const u8, paths_array.items.len);
-    errdefer allocator.free(paths);
-
-    for (paths_array.items, 0..) |item, i| {
-        paths[i] = switch (item) {
-            .string => |s| try allocator.dupe(u8, s),
-            else => {
-                for (paths[0..i]) |p| allocator.free(p);
-                allocator.free(paths);
-                return null;
-            },
-        };
+    const paths = try allocator.alloc([]const u8, loaded.scope_paths.?.len);
+    for (loaded.scope_paths.?, 0..) |path, i| {
+        paths[i] = try allocator.dupe(u8, path);
     }
 
     return IndexScope{ .paths = paths };
 }
 
 pub fn save_index_scope(allocator: std.mem.Allocator, project_root: []const u8, paths: ?[]const []const u8) !void {
-    const path = try scope_path(allocator, project_root);
-    defer allocator.free(path);
+    var current = try metadata.load_metadata(allocator, project_root);
+    defer current.deinit(allocator);
 
-    if (paths == null or paths.?.len == 0) {
-        c_remove(path);
-        return;
-    }
+    const scope_paths: ?[]const []const u8 = if (paths != null and paths.?.len > 0) paths else null;
 
-    const dir_path = std.fs.path.dirname(path) orelse ".";
-    try c_mkdir_p(allocator, dir_path);
-
-    var json_array = std.json.Array.init(allocator);
-    defer json_array.deinit();
-
-    for (paths.?) |p| {
-        try json_array.append(.{ .string = p });
-    }
-
-    var json_obj = std.json.Value{ .object = .empty };
-    try json_obj.object.put(allocator, "paths", .{ .array = json_array });
-
-    // Use Stringify.valueAlloc to serialize JSON to string
-    const json_str = try std.json.Stringify.valueAlloc(allocator, json_obj, .{ .whitespace = .indent_2 });
-    defer allocator.free(json_str);
-
-    // Add newline
-    var buffer: std.ArrayList(u8) = .empty;
-    defer buffer.deinit(allocator);
-    try buffer.appendSlice(allocator, json_str);
-    try buffer.append(allocator, '\n');
-
-    try write_file_content(allocator, path, buffer.items);
+    try metadata.save_metadata(allocator, project_root, .{
+        .scope_paths = scope_paths,
+        .exclude_globs = current.exclude_globs,
+    });
+    current.scope_paths = null;
+    current.exclude_globs = null;
 }
 
 pub fn project_in_scope(project: []const u8, scope_paths: []const []const u8) bool {
