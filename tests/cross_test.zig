@@ -174,7 +174,7 @@ fn normalize(allocator: std.mem.Allocator, s: []const u8) ![]const u8 {
     return std.mem.join(allocator, "\n", lines.items);
 }
 
-const expected_python_version = "2.9.0";
+const expected_python_version = "2.9.1";
 
 fn pythonCliVersionOk(allocator: std.mem.Allocator, binary: []const u8) bool {
     const run_res = std.process.run(allocator, testing.io, .{
