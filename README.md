@@ -51,18 +51,18 @@ Bundled from `src/commands/SKILL.md` (synced from upstream). See also `migration
 scip-cli <command> [arguments]
 ```
 
-| Command | Purpose |
-|---------|---------|
-| `refs` | Find references to a symbol |
-| `code` | Definition + source snippet |
-| `search` | Search symbols by pattern |
-| `symbols` | List symbols in a file |
-| `rdeps` | Reverse file dependencies |
-| `deps` | Outbound dependencies |
-| `members` | Class/interface members |
-| `analyze` | SQL health dashboards |
-| `reindex` | Force re-index |
-| `skill` | Install or dump SKILL.md |
+|Command|Purpose|
+|---|---|
+|`refs`|Find references to a symbol|
+|`code`|Definition + source snippet|
+|`search`|Search symbols by pattern|
+|`symbols`|List symbols in a file|
+|`rdeps`|Reverse file dependencies|
+|`deps`|Outbound dependencies|
+|`members`|Class/interface members|
+|`analyze`|SQL health dashboards|
+|`reindex`|Force re-index|
+|`skill`|Install or dump SKILL.md|
 
 See `scip-cli skill` or upstream [README](https://github.com/flesler/scip-cli) for pipelines, analyze tiers, and `.scip-cli.json` options.
 
@@ -80,10 +80,10 @@ make sync-upstream   # refresh fixtures/docs from upstream Python repo
 
 Git hooks (after `make setup`):
 
-| Hook | Tool |
-|------|------|
-| Format | `zig fmt` (auto-fix staged `.zig` files) |
-| Test | `zig build test` (when `.zig` / `build.zig` / `build.zig.zon` staged) |
+|Hook|Tool|
+|---|---|
+|Format|`zig fmt` (auto-fix staged `.zig` files)|
+|Test|`zig build test` (when `.zig` / `build.zig` / `build.zig.zon` staged)|
 
 Hooks and `scripts/{test,publish}.sh` source `scripts/dev-env.sh`, which resets `$HOME` if cross-test isolation (`tests/cross/*-home`) leaked into your shell, and points `GIT_CONFIG_GLOBAL` at your real `~/.gitconfig` when needed.
 
@@ -93,12 +93,12 @@ Release: `scripts/publish.sh patch` (or `minor` / `major`) — test, version bum
 
 ### Supported projects
 
-| Language | Markers | Indexer | Zig port |
-|----------|---------|---------|----------|
-| TypeScript/JS | `package.json`, `tsconfig.json` | `scip-typescript` (via `npx`) | yes |
-| Python | `pyproject.toml`, `setup.py` | `scip-python` (via `npx`) | yes |
-| Go | `go.mod` | `scip-go` (via `go install`) | not yet |
-| Rust | `Cargo.toml` | `rust-analyzer` (via `rustup`) | not yet |
+|Language|Markers|Indexer|Zig port|
+|---|---|---|---|
+|TypeScript/JS|`package.json`, `tsconfig.json`|`scip-typescript` (via `npx`)|yes|
+|Python|`pyproject.toml`, `setup.py`|`scip-python` (via `npx`)|yes|
+|Go|`go.mod`|`scip-go` (via `go install`)|not yet|
+|Rust|`Cargo.toml`|`rust-analyzer` (via `rustup`)|not yet|
 
 Optional manual indexer install:
 
