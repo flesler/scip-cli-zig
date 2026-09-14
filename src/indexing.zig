@@ -44,21 +44,57 @@ pub fn format_db_size(allocator: std.mem.Allocator, db_path: []const u8) ![]cons
     return std.fmt.allocPrint(allocator, "{d:.1} MB", .{@as(f64, @floatFromInt(nbytes)) / (1024.0 * 1024.0)});
 }
 
-pub fn log_index_complete(allocator: std.mem.Allocator, db_path: []const u8, lang: []const u8, projects: ?usize, skipped: usize) !void {
+pub fn format_elapsed(allocator: std.mem.Allocator, seconds: f64) ![]const u8 {
+    if (seconds >= 60.0) {
+        const minutes = @as(u64, @intFromFloat(seconds / 60.0));
+        const secs = @as(u64, @intFromFloat(@round(seconds - @as(f64, @floatFromInt(minutes)) * 60.0)));
+        if (secs == 60) {
+            return std.fmt.allocPrint(allocator, "{d}m 0s", .{minutes + 1});
+        }
+        return std.fmt.allocPrint(allocator, "{d}m {d}s", .{ minutes, secs });
+    }
+    if (seconds >= 10.0) {
+        return std.fmt.allocPrint(allocator, "{d}s", .{@as(u64, @intFromFloat(@round(seconds)))});
+    }
+    return std.fmt.allocPrint(allocator, "{d:.1}s", .{seconds});
+}
+
+pub fn log_index_complete(
+    allocator: std.mem.Allocator,
+    db_path: []const u8,
+    lang: []const u8,
+    projects: ?usize,
+    skipped: usize,
+    elapsed_seconds: ?f64,
+) !void {
     const size = try format_db_size(allocator, db_path);
     defer allocator.free(size);
+
+    var elapsed_suffix: []const u8 = "";
+    var elapsed_owned: []const u8 = "";
+    if (elapsed_seconds) |elapsed| {
+        elapsed_owned = try format_elapsed(allocator, elapsed);
+        elapsed_suffix = elapsed_owned;
+    }
+    defer if (elapsed_owned.len > 0) allocator.free(elapsed_owned);
+
+    const elapsed_part = if (elapsed_suffix.len > 0)
+        try std.fmt.allocPrint(allocator, ", {s}", .{elapsed_suffix})
+    else
+        "";
+    defer if (elapsed_part.len > 0) allocator.free(elapsed_part);
 
     if (projects) |p| {
         if (p > 1) {
             if (skipped > 0) {
-                std.debug.print("Indexed {s} ({s}, {s}, {d} tsconfigs, {d} skipped)\n", .{ db_path, size, lang, p, skipped });
+                std.debug.print("Indexed {s} ({s}, {s}, {d} tsconfigs, {d} skipped{s})\n", .{ db_path, size, lang, p, skipped, elapsed_part });
             } else {
-                std.debug.print("Indexed {s} ({s}, {s}, {d} tsconfigs)\n", .{ db_path, size, lang, p });
+                std.debug.print("Indexed {s} ({s}, {s}, {d} tsconfigs{s})\n", .{ db_path, size, lang, p, elapsed_part });
             }
             return;
         }
     }
-    std.debug.print("Indexed {s} ({s}, {s})\n", .{ db_path, size, lang });
+    std.debug.print("Indexed {s} ({s}, {s}{s})\n", .{ db_path, size, lang, elapsed_part });
 }
 
 pub fn indexer_env(allocator: std.mem.Allocator, project_root: ?[]const u8) ![]const u8 {
@@ -721,7 +757,7 @@ pub fn get_db(allocator: std.mem.Allocator, project_root: ?[]const u8) !*sql.Db 
     if (true) {
         const log_path = try cache.index_db_path(allocator, cache_dir, false);
         defer allocator.free(log_path);
-        try log_index_complete(allocator, log_path, @tagName(root_resolved.lang.?), null, 0);
+        try log_index_complete(allocator, log_path, @tagName(root_resolved.lang.?), null, 0, null);
     }
 
     const final_db_path = try cache.find_db(allocator, root) orelse return error.NoIndexAfterBuild;
@@ -779,7 +815,7 @@ pub fn index_project(allocator: std.mem.Allocator, root: []const u8, lang: proje
     try convert_scip_to_db(allocator, index_scip, out, exclude_globs);
 
     if (log) {
-        try log_index_complete(allocator, out, @tagName(lang), null, 0);
+        try log_index_complete(allocator, out, @tagName(lang), null, 0, null);
     }
 
     return out;

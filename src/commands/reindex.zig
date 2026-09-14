@@ -8,6 +8,15 @@ const paths = @import("../paths.zig");
 const scope = @import("../scope.zig");
 const metadata = @import("../metadata.zig");
 
+fn monotonic_seconds() f64 {
+    var ts: c.struct_timespec = undefined;
+    if (c.clock_gettime(c.CLOCK_MONOTONIC, &ts) != 0) {
+        return 0;
+    }
+    return @as(f64, @floatFromInt(ts.tv_sec)) +
+        @as(f64, @floatFromInt(ts.tv_nsec)) / @as(f64, @floatFromInt(std.time.ns_per_s));
+}
+
 pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const root_lang = try project.find_project_root_and_language(allocator, null);
     if (root_lang.root == null) {
@@ -149,6 +158,7 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
 
     try cache.cleanup_in_progress_index(allocator, cache_dir);
 
+    const started = monotonic_seconds();
     const index_result = indexing.index_project(allocator, root, lang, cache_dir, true, false) catch {
         try cache.cleanup_in_progress_index(allocator, cache_dir);
         std.debug.print("Error: indexing failed\n", .{});
@@ -180,5 +190,6 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
         .python => "python",
     };
 
-    try indexing.log_index_complete(allocator, final_db, lang_str, null, 0);
+    const elapsed_seconds = monotonic_seconds() - started;
+    try indexing.log_index_complete(allocator, final_db, lang_str, null, 0, elapsed_seconds);
 }
