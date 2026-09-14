@@ -22,14 +22,22 @@ fn cycle_touches_scope(cycle_line: []const u8, scope: []const u8) bool {
     return false;
 }
 
-pub fn run(
+fn accept_cycle_line(line: []const u8, include_tests: bool, scope: ?[]const u8) bool {
+    if (common.cycle_path_noise(line, include_tests)) return false;
+    if (scope) |s| {
+        if (!cycle_touches_scope(line, s)) return false;
+    }
+    return true;
+}
+
+const TwoWayCtx = struct {
     allocator: std.mem.Allocator,
     db: *sql.Db,
-    limit: usize,
     include_tests: bool,
     scope: ?[]const u8,
-) ![]const []const u8 {
-    const cap = limit * 5;
+};
+
+fn fetchTwoWayPage(ctx: TwoWayCtx, page_size: usize, offset: usize, rows: *std.ArrayList([]const u8)) !void {
     const two_way_sql =
         \\WITH edges AS (
     ++ graph.FILE_EDGES_SQL ++
@@ -39,27 +47,61 @@ pub fn run(
         \\JOIN edges e2 ON e1.from_file = e2.to_file AND e1.to_file = e2.from_file
         \\WHERE e1.from_file < e1.to_file
         \\ORDER BY 1
-        \\LIMIT ?
+        \\LIMIT ? OFFSET ?
     ;
 
-    var stmt = try db.prepare(two_way_sql);
+    var stmt = try ctx.db.prepare(two_way_sql);
     defer stmt.deinit();
-    try stmt.bindInt64(1, @intCast(cap));
-
-    var lines: std.ArrayList([]const u8) = .empty;
-    errdefer {
-        for (lines.items) |line| allocator.free(line);
-        lines.deinit(allocator);
-    }
+    try stmt.bindInt64(1, @intCast(page_size));
+    try stmt.bindInt64(2, @intCast(offset));
 
     while (try stmt.step()) {
-        const row = stmt.columnText(0);
-        if (common.cycle_path_noise(row, include_tests)) continue;
-        if (scope) |s| {
-            if (!cycle_touches_scope(row, s)) continue;
-        }
-        try lines.append(allocator, try allocator.dupe(u8, row));
+        try rows.append(ctx.allocator, try ctx.allocator.dupe(u8, stmt.columnText(0)));
     }
+}
+
+fn acceptTwoWayRow(ctx: TwoWayCtx, row: []const u8, allocator: std.mem.Allocator) !?[]const u8 {
+    defer ctx.allocator.free(row);
+    if (!accept_cycle_line(row, ctx.include_tests, ctx.scope)) return null;
+    return try allocator.dupe(u8, row);
+}
+
+const ProducerCtx = struct {
+    allocator: std.mem.Allocator,
+    db: *sql.Db,
+    edges: []const graph.FileEdge,
+    include_tests: bool,
+    scope: ?[]const u8,
+};
+
+fn produceLongerCycles(ctx: ProducerCtx, cap: usize) ![]const []const u8 {
+    return graph.find_longer_cycles(ctx.allocator, ctx.edges, 8, cap);
+}
+
+fn acceptLongerCycle(ctx: ProducerCtx, candidate: []const u8, allocator: std.mem.Allocator) !?[]const u8 {
+    if (!accept_cycle_line(candidate, ctx.include_tests, ctx.scope)) return null;
+    return try allocator.dupe(u8, candidate);
+}
+
+pub fn run(
+    allocator: std.mem.Allocator,
+    db: *sql.Db,
+    limit: usize,
+    include_tests: bool,
+    scope: ?[]const u8,
+) ![]const []const u8 {
+    const two_way_ctx = TwoWayCtx{
+        .allocator = allocator,
+        .db = db,
+        .include_tests = include_tests,
+        .scope = scope,
+    };
+    const lines = try common.collectUntilLimit(allocator, limit, []const u8, two_way_ctx, fetchTwoWayPage, acceptTwoWayRow);
+    errdefer {
+        for (lines) |line| allocator.free(line);
+        allocator.free(lines);
+    }
+    if (lines.len >= limit) return lines;
 
     const edges = try graph.fetch_file_edges(allocator, db);
     defer {
@@ -70,39 +112,29 @@ pub fn run(
         allocator.free(edges);
     }
 
-    const longer = try graph.find_longer_cycles(allocator, edges, 8, cap);
-    defer {
+    const producer_ctx = ProducerCtx{
+        .allocator = allocator,
+        .db = db,
+        .edges = edges,
+        .include_tests = include_tests,
+        .scope = scope,
+    };
+    const longer = try common.collectFromProducer(
+        allocator,
+        limit - lines.len,
+        producer_ctx,
+        produceLongerCycles,
+        acceptLongerCycle,
+    );
+    errdefer {
         for (longer) |line| allocator.free(line);
         allocator.free(longer);
     }
 
-    for (longer) |path| {
-        if (common.cycle_path_noise(path, include_tests)) continue;
-        if (scope) |s| {
-            if (!cycle_touches_scope(path, s)) continue;
-        }
-        var duped = false;
-        for (lines.items) |existing| {
-            if (std.mem.eql(u8, existing, path)) {
-                duped = true;
-                break;
-            }
-        }
-        if (!duped) {
-            try lines.append(allocator, try allocator.dupe(u8, path));
-        }
-    }
-
-    std.mem.sort([]const u8, lines.items, {}, struct {
-        fn lessThan(_: void, a: []const u8, b: []const u8) bool {
-            return std.mem.order(u8, a, b) == .lt;
-        }
-    }.lessThan);
-
-    if (lines.items.len > limit) {
-        for (lines.items[limit..]) |line| allocator.free(line);
-        lines.shrinkRetainingCapacity(limit);
-    }
-
-    return try lines.toOwnedSlice(allocator);
+    var combined: std.ArrayList([]const u8) = .empty;
+    try combined.appendSlice(allocator, lines);
+    allocator.free(lines);
+    try combined.appendSlice(allocator, longer);
+    allocator.free(longer);
+    return try combined.toOwnedSlice(allocator);
 }

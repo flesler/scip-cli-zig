@@ -9,9 +9,22 @@ fn file_path(scope: ?[]const u8) ?[]const u8 {
     return scope;
 }
 
-fn dead_in_file(allocator: std.mem.Allocator, db: *sql.Db, limit: usize, _: bool, scope: ?[]const u8) ![]const []const u8 {
-    const relative_path = file_path(scope) orelse return sections.empty_lines(allocator);
+const DeadInFileRow = struct {
+    sym_id: i64,
+    symbol: []const u8,
+    start: i64,
+    end: i64,
+    def_doc_id: i64,
+};
 
+const DeadInFileCtx = struct {
+    allocator: std.mem.Allocator,
+    db: *sql.Db,
+    relative_path: []const u8,
+    live_idx: live.LiveIndex,
+};
+
+fn fetchDeadInFilePage(ctx: *DeadInFileCtx, page_size: usize, offset: usize, rows: *std.ArrayList(DeadInFileRow)) !void {
     const sql_str =
         \\SELECT gs.id, gs.symbol, der.start_line, der.end_line, def_d.id
         \\FROM global_symbols gs
@@ -27,49 +40,72 @@ fn dead_in_file(allocator: std.mem.Allocator, db: *sql.Db, limit: usize, _: bool
         \\        AND c.document_id != def_d.id
         \\  )
         \\ORDER BY der.start_line
-        \\LIMIT ?
+        \\LIMIT ? OFFSET ?
     ;
 
-    var stmt = try db.prepare(sql_str);
+    var stmt = try ctx.db.prepare(sql_str);
     defer stmt.deinit();
-    try stmt.bindText(1, relative_path);
-    try stmt.bindInt64(2, @intCast(limit * 5));
-
-    var live_idx = try live.LiveIndex.init(allocator, db);
-    defer live_idx.deinit();
-
-    var lines: std.ArrayList([]const u8) = .empty;
-    errdefer {
-        for (lines.items) |line| allocator.free(line);
-        lines.deinit(allocator);
-    }
+    try stmt.bindText(1, ctx.relative_path);
+    try stmt.bindInt64(2, @intCast(page_size));
+    try stmt.bindInt64(3, @intCast(offset));
 
     while (try stmt.step()) {
-        const sym_id = stmt.columnInt64(0);
-        const symbol = stmt.columnText(1);
-        const start = stmt.columnInt64(2);
-        const end = stmt.columnInt64(3);
-        const def_doc_id = stmt.columnInt64(4);
-
-        if (common.analyze_noise(relative_path, symbol, true)) continue;
-        if (live.has_same_file_reference_usage(db, sym_id, def_doc_id)) continue;
-        if (live_idx.dead_export_noise(symbol, def_doc_id)) continue;
-
-        const line = try std.fmt.allocPrint(allocator, "{s}  {d}:{d}", .{
-            common.short_name(symbol),
-            start + 1,
-            end + 1,
+        try rows.append(ctx.allocator, .{
+            .sym_id = stmt.columnInt64(0),
+            .symbol = try ctx.allocator.dupe(u8, stmt.columnText(1)),
+            .start = stmt.columnInt64(2),
+            .end = stmt.columnInt64(3),
+            .def_doc_id = stmt.columnInt64(4),
         });
-        try lines.append(allocator, line);
-        if (lines.items.len >= limit) break;
     }
-
-    return sections.none_if_empty(allocator, &lines);
 }
 
-fn unreferenced_in_file(allocator: std.mem.Allocator, db: *sql.Db, limit: usize, _: bool, scope: ?[]const u8) ![]const []const u8 {
+fn acceptDeadInFileRow(ctx: *DeadInFileCtx, row: DeadInFileRow, allocator: std.mem.Allocator) !?[]const u8 {
+    defer ctx.allocator.free(row.symbol);
+    if (common.analyze_noise(ctx.relative_path, row.symbol, true)) return null;
+    if (live.has_same_file_reference_usage(ctx.db, row.sym_id, row.def_doc_id)) return null;
+    if (ctx.live_idx.dead_export_noise(row.symbol, row.def_doc_id)) return null;
+    return try std.fmt.allocPrint(allocator, "{s}  {d}:{d}", .{
+        common.short_name(row.symbol),
+        row.start + 1,
+        row.end + 1,
+    });
+}
+
+fn dead_in_file(allocator: std.mem.Allocator, db: *sql.Db, limit: usize, _: bool, scope: ?[]const u8) ![]const []const u8 {
     const relative_path = file_path(scope) orelse return sections.empty_lines(allocator);
 
+    var ctx = DeadInFileCtx{
+        .allocator = allocator,
+        .db = db,
+        .relative_path = relative_path,
+        .live_idx = try live.LiveIndex.init(allocator, db),
+    };
+    defer ctx.live_idx.deinit();
+
+    const lines = try common.collectUntilLimit(allocator, limit, DeadInFileRow, &ctx, fetchDeadInFilePage, acceptDeadInFileRow);
+    if (lines.len == 0) {
+        allocator.free(lines);
+        return sections.empty_lines(allocator);
+    }
+    return lines;
+}
+
+const UnrefInFileRow = struct {
+    symbol: []const u8,
+    start: i64,
+    end: i64,
+    def_doc_id: i64,
+};
+
+const UnrefInFileCtx = struct {
+    allocator: std.mem.Allocator,
+    db: *sql.Db,
+    relative_path: []const u8,
+    live_idx: live.LiveIndex,
+};
+
+fn fetchUnrefInFilePage(ctx: *UnrefInFileCtx, page_size: usize, offset: usize, rows: *std.ArrayList(UnrefInFileRow)) !void {
     const sql_str =
         \\SELECT gs.symbol, der.start_line, der.end_line, def_d.id
         \\FROM global_symbols gs
@@ -86,42 +122,53 @@ fn unreferenced_in_file(allocator: std.mem.Allocator, db: *sql.Db, limit: usize,
         \\      WHERE m.symbol_id = gs.id AND m.role != 1 AND c.document_id != def_d.id
         \\  )
         \\ORDER BY der.start_line
-        \\LIMIT ?
+        \\LIMIT ? OFFSET ?
     ;
 
-    var stmt = try db.prepare(sql_str);
+    var stmt = try ctx.db.prepare(sql_str);
     defer stmt.deinit();
-    try stmt.bindText(1, relative_path);
-    try stmt.bindInt64(2, @intCast(limit * 5));
-
-    var live_idx = try live.LiveIndex.init(allocator, db);
-    defer live_idx.deinit();
-
-    var lines: std.ArrayList([]const u8) = .empty;
-    errdefer {
-        for (lines.items) |line| allocator.free(line);
-        lines.deinit(allocator);
-    }
+    try stmt.bindText(1, ctx.relative_path);
+    try stmt.bindInt64(2, @intCast(page_size));
+    try stmt.bindInt64(3, @intCast(offset));
 
     while (try stmt.step()) {
-        const symbol = stmt.columnText(0);
-        const start = stmt.columnInt64(1);
-        const end = stmt.columnInt64(2);
-        const def_doc_id = stmt.columnInt64(3);
-
-        if (common.analyze_noise(relative_path, symbol, true)) continue;
-        if (live_idx.dead_export_noise(symbol, def_doc_id)) continue;
-
-        const line = try std.fmt.allocPrint(allocator, "{s}  {d}:{d}", .{
-            common.short_name(symbol),
-            start + 1,
-            end + 1,
+        try rows.append(ctx.allocator, .{
+            .symbol = try ctx.allocator.dupe(u8, stmt.columnText(0)),
+            .start = stmt.columnInt64(1),
+            .end = stmt.columnInt64(2),
+            .def_doc_id = stmt.columnInt64(3),
         });
-        try lines.append(allocator, line);
-        if (lines.items.len >= limit) break;
     }
+}
 
-    return sections.none_if_empty(allocator, &lines);
+fn acceptUnrefInFileRow(ctx: *UnrefInFileCtx, row: UnrefInFileRow, allocator: std.mem.Allocator) !?[]const u8 {
+    defer ctx.allocator.free(row.symbol);
+    if (common.analyze_noise(ctx.relative_path, row.symbol, true)) return null;
+    if (ctx.live_idx.dead_export_noise(row.symbol, row.def_doc_id)) return null;
+    return try std.fmt.allocPrint(allocator, "{s}  {d}:{d}", .{
+        common.short_name(row.symbol),
+        row.start + 1,
+        row.end + 1,
+    });
+}
+
+fn unreferenced_in_file(allocator: std.mem.Allocator, db: *sql.Db, limit: usize, _: bool, scope: ?[]const u8) ![]const []const u8 {
+    const relative_path = file_path(scope) orelse return sections.empty_lines(allocator);
+
+    var ctx = UnrefInFileCtx{
+        .allocator = allocator,
+        .db = db,
+        .relative_path = relative_path,
+        .live_idx = try live.LiveIndex.init(allocator, db),
+    };
+    defer ctx.live_idx.deinit();
+
+    const lines = try common.collectUntilLimit(allocator, limit, UnrefInFileRow, &ctx, fetchUnrefInFilePage, acceptUnrefInFileRow);
+    if (lines.len == 0) {
+        allocator.free(lines);
+        return sections.empty_lines(allocator);
+    }
+    return lines;
 }
 
 fn unused_imports(allocator: std.mem.Allocator, db: *sql.Db, limit: usize, _: bool, scope: ?[]const u8) ![]const []const u8 {
@@ -167,9 +214,21 @@ fn unused_imports(allocator: std.mem.Allocator, db: *sql.Db, limit: usize, _: bo
     return sections.none_if_empty(allocator, &lines);
 }
 
-fn same_file_only_in_file(allocator: std.mem.Allocator, db: *sql.Db, limit: usize, _: bool, scope: ?[]const u8) ![]const []const u8 {
-    const relative_path = file_path(scope) orelse return sections.empty_lines(allocator);
+const SameFileInFileRow = struct {
+    symbol: []const u8,
+    start: i64,
+    end: i64,
+    def_doc_id: i64,
+};
 
+const SameFileInFileCtx = struct {
+    allocator: std.mem.Allocator,
+    db: *sql.Db,
+    relative_path: []const u8,
+    live_idx: live.LiveIndex,
+};
+
+fn fetchSameFileInFilePage(ctx: *SameFileInFileCtx, page_size: usize, offset: usize, rows: *std.ArrayList(SameFileInFileRow)) !void {
     const sql_str =
         \\SELECT gs.symbol, der.start_line, der.end_line, def_d.id
         \\FROM global_symbols gs
@@ -187,43 +246,54 @@ fn same_file_only_in_file(allocator: std.mem.Allocator, db: *sql.Db, limit: usiz
         \\      WHERE m.symbol_id = gs.id AND m.role = 0 AND c.document_id != def_d.id
         \\  )
         \\ORDER BY der.start_line
-        \\LIMIT ?
+        \\LIMIT ? OFFSET ?
     ;
 
-    var stmt = try db.prepare(sql_str);
+    var stmt = try ctx.db.prepare(sql_str);
     defer stmt.deinit();
-    try stmt.bindText(1, relative_path);
-    try stmt.bindInt64(2, @intCast(limit * 5));
-
-    var live_idx = try live.LiveIndex.init(allocator, db);
-    defer live_idx.deinit();
-
-    var lines: std.ArrayList([]const u8) = .empty;
-    errdefer {
-        for (lines.items) |line| allocator.free(line);
-        lines.deinit(allocator);
-    }
+    try stmt.bindText(1, ctx.relative_path);
+    try stmt.bindInt64(2, @intCast(page_size));
+    try stmt.bindInt64(3, @intCast(offset));
 
     while (try stmt.step()) {
-        const symbol = stmt.columnText(0);
-        const start = stmt.columnInt64(1);
-        const end = stmt.columnInt64(2);
-        const def_doc_id = stmt.columnInt64(3);
-
-        if (common.analyze_noise(relative_path, symbol, true)) continue;
-        if (live_idx.same_file_export_noise(symbol, def_doc_id)) continue;
-        if (!try live.file_has_scip_importers(allocator, db, relative_path, &live_idx, def_doc_id)) continue;
-
-        const line = try std.fmt.allocPrint(allocator, "{s}  {d}:{d}", .{
-            common.short_name(symbol),
-            start + 1,
-            end + 1,
+        try rows.append(ctx.allocator, .{
+            .symbol = try ctx.allocator.dupe(u8, stmt.columnText(0)),
+            .start = stmt.columnInt64(1),
+            .end = stmt.columnInt64(2),
+            .def_doc_id = stmt.columnInt64(3),
         });
-        try lines.append(allocator, line);
-        if (lines.items.len >= limit) break;
     }
+}
 
-    return sections.none_if_empty(allocator, &lines);
+fn acceptSameFileInFileRow(ctx: *SameFileInFileCtx, row: SameFileInFileRow, allocator: std.mem.Allocator) !?[]const u8 {
+    defer ctx.allocator.free(row.symbol);
+    if (common.analyze_noise(ctx.relative_path, row.symbol, true)) return null;
+    if (ctx.live_idx.same_file_export_noise(row.symbol, row.def_doc_id)) return null;
+    if (!try live.file_has_scip_importers(ctx.allocator, ctx.db, ctx.relative_path, &ctx.live_idx, row.def_doc_id)) return null;
+    return try std.fmt.allocPrint(allocator, "{s}  {d}:{d}", .{
+        common.short_name(row.symbol),
+        row.start + 1,
+        row.end + 1,
+    });
+}
+
+fn same_file_only_in_file(allocator: std.mem.Allocator, db: *sql.Db, limit: usize, _: bool, scope: ?[]const u8) ![]const []const u8 {
+    const relative_path = file_path(scope) orelse return sections.empty_lines(allocator);
+
+    var ctx = SameFileInFileCtx{
+        .allocator = allocator,
+        .db = db,
+        .relative_path = relative_path,
+        .live_idx = try live.LiveIndex.init(allocator, db),
+    };
+    defer ctx.live_idx.deinit();
+
+    const lines = try common.collectUntilLimit(allocator, limit, SameFileInFileRow, &ctx, fetchSameFileInFilePage, acceptSameFileInFileRow);
+    if (lines.len == 0) {
+        allocator.free(lines);
+        return sections.empty_lines(allocator);
+    }
+    return lines;
 }
 
 fn change_surface(allocator: std.mem.Allocator, db: *sql.Db, limit: usize, _: bool, scope: ?[]const u8) ![]const []const u8 {

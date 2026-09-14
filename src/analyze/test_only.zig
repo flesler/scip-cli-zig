@@ -3,6 +3,72 @@ const sql = @import("../sql.zig");
 const paths = @import("../paths.zig");
 const common = @import("common.zig");
 
+const Row = struct {
+    symbol: []const u8,
+    path: []const u8,
+    consumer_paths: []const u8,
+};
+
+const Ctx = struct {
+    allocator: std.mem.Allocator,
+    db: *sql.Db,
+    sql_base: []const u8,
+    scope_params: []const []const u8,
+    include_tests: bool,
+};
+
+fn fetchPage(ctx: Ctx, page_size: usize, offset: usize, rows: *std.ArrayList(Row)) !void {
+    const sql_with_page = try std.fmt.allocPrint(ctx.allocator, "{s} LIMIT ? OFFSET ?", .{ctx.sql_base});
+    defer ctx.allocator.free(sql_with_page);
+
+    var stmt = try ctx.db.prepare(sql_with_page);
+    defer stmt.deinit();
+
+    var param_idx: c_int = 1;
+    for (ctx.scope_params) |param| {
+        try stmt.bindText(param_idx, param);
+        param_idx += 1;
+    }
+    try stmt.bindInt64(param_idx, @intCast(page_size));
+    try stmt.bindInt64(param_idx + 1, @intCast(offset));
+
+    while (try stmt.step()) {
+        try rows.append(ctx.allocator, .{
+            .symbol = try ctx.allocator.dupe(u8, stmt.columnText(0)),
+            .path = try ctx.allocator.dupe(u8, stmt.columnText(1)),
+            .consumer_paths = try ctx.allocator.dupe(u8, stmt.columnText(2)),
+        });
+    }
+}
+
+fn acceptRow(ctx: Ctx, row: Row, allocator: std.mem.Allocator) !?[]const u8 {
+    defer {
+        ctx.allocator.free(row.symbol);
+        ctx.allocator.free(row.path);
+        ctx.allocator.free(row.consumer_paths);
+    }
+    if (common.analyze_noise(row.path, row.symbol, ctx.include_tests)) return null;
+
+    var all_test = true;
+    var count: usize = 0;
+    var parts = std.mem.tokenizeAny(u8, row.consumer_paths, ",");
+    while (parts.next()) |part| {
+        const trimmed = std.mem.trim(u8, part, " \t");
+        if (trimmed.len == 0) continue;
+        count += 1;
+        if (!common.is_test_path(trimmed)) {
+            all_test = false;
+        }
+    }
+    if (count == 0 or !all_test) return null;
+
+    return try std.fmt.allocPrint(allocator, "{s}  test_consumers={d}  ({s})", .{
+        common.short_name(row.symbol),
+        count,
+        row.path,
+    });
+}
+
 pub fn run(
     allocator: std.mem.Allocator,
     db: *sql.Db,
@@ -15,7 +81,7 @@ pub fn run(
     const scope_filter = try paths.path_filter_sql(allocator, db, scope, "def_d");
     defer allocator.free(scope_filter.clause);
 
-    const sql_str = try std.fmt.allocPrint(allocator,
+    const sql_base = try std.fmt.allocPrint(allocator,
         \\SELECT gs.symbol, def_d.relative_path,
         \\       GROUP_CONCAT(DISTINCT ref_d.relative_path) AS consumer_paths
         \\FROM global_symbols gs
@@ -32,54 +98,15 @@ pub fn run(
         \\GROUP BY gs.id
         \\HAVING COUNT(DISTINCT ref_d.id) > 0
         \\ORDER BY def_d.relative_path, gs.symbol
-        \\LIMIT ?
     , .{ common.SYM_DEF_JOIN, scope_filter.clause });
-    defer allocator.free(sql_str);
+    defer allocator.free(sql_base);
 
-    var stmt = try db.prepare(sql_str);
-    defer stmt.deinit();
-
-    var param_idx: c_int = 1;
-    for (scope_filter.params) |param| {
-        try stmt.bindText(param_idx, param);
-        param_idx += 1;
-    }
-    try stmt.bindInt64(param_idx, @intCast(limit * 10));
-
-    var lines: std.ArrayList([]const u8) = .empty;
-    errdefer {
-        for (lines.items) |line| allocator.free(line);
-        lines.deinit(allocator);
-    }
-
-    while (try stmt.step()) {
-        const symbol = stmt.columnText(0);
-        const path = stmt.columnText(1);
-        const consumer_paths = stmt.columnText(2);
-
-        if (common.analyze_noise(path, symbol, include_tests)) continue;
-
-        var all_test = true;
-        var count: usize = 0;
-        var parts = std.mem.tokenizeAny(u8, consumer_paths, ",");
-        while (parts.next()) |part| {
-            const trimmed = std.mem.trim(u8, part, " \t");
-            if (trimmed.len == 0) continue;
-            count += 1;
-            if (!common.is_test_path(trimmed)) {
-                all_test = false;
-            }
-        }
-        if (count == 0 or !all_test) continue;
-
-        const line = try std.fmt.allocPrint(allocator, "{s}  test_consumers={d}  ({s})", .{
-            common.short_name(symbol),
-            count,
-            path,
-        });
-        try lines.append(allocator, line);
-        if (lines.items.len >= limit) break;
-    }
-
-    return try lines.toOwnedSlice(allocator);
+    const ctx = Ctx{
+        .allocator = allocator,
+        .db = db,
+        .sql_base = sql_base,
+        .scope_params = scope_filter.params,
+        .include_tests = include_tests,
+    };
+    return common.collectUntilLimit(allocator, limit, Row, ctx, fetchPage, acceptRow);
 }

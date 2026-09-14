@@ -145,6 +145,29 @@ pub fn has_same_file_usage_mention(db: *sql.Db, symbol_id: i64, def_doc_id: i64)
     return stmt.step() catch false;
 }
 
+pub fn is_low_signal_dead_file(db: *sql.Db, document_id: i64) bool {
+    const sql_str =
+        \\SELECT gs.symbol
+        \\FROM defn_enclosing_ranges der
+        \\JOIN global_symbols gs ON gs.id = der.symbol_id
+        \\WHERE der.document_id = ?
+    ;
+    var stmt = db.prepare(sql_str) catch return false;
+    defer stmt.deinit();
+    stmt.bindInt64(1, document_id) catch return false;
+
+    var saw_row = false;
+    while (stmt.step() catch return false) {
+        saw_row = true;
+        const symbol = stmt.columnText(0);
+        if (symbols.is_module_symbol(symbol) or symbols.is_type_or_interface_symbol(symbol)) {
+            continue;
+        }
+        return false;
+    }
+    return saw_row;
+}
+
 pub fn file_has_scip_importers(allocator: std.mem.Allocator, db: *sql.Db, relative_path: []const u8, live: *const LiveIndex, def_doc_id: i64) !bool {
     if (live.live_module_docs.contains(def_doc_id)) return true;
     const syms = try queries.get_file_symbols(allocator, db, relative_path, null);

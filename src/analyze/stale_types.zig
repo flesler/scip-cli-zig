@@ -5,6 +5,66 @@ const common = @import("common.zig");
 const live = @import("live.zig");
 const symbols = @import("../symbols.zig");
 
+const Row = struct {
+    sym_id: i64,
+    symbol: []const u8,
+    path: []const u8,
+    def_doc_id: i64,
+    consumers: usize,
+};
+
+const Ctx = struct {
+    allocator: std.mem.Allocator,
+    db: *sql.Db,
+    sql_base: []const u8,
+    scope_params: []const []const u8,
+    live_idx: live.LiveIndex,
+    include_tests: bool,
+};
+
+fn fetchPage(ctx: *Ctx, page_size: usize, offset: usize, rows: *std.ArrayList(Row)) !void {
+    const sql_with_page = try std.fmt.allocPrint(ctx.allocator, "{s} LIMIT ? OFFSET ?", .{ctx.sql_base});
+    defer ctx.allocator.free(sql_with_page);
+
+    var stmt = try ctx.db.prepare(sql_with_page);
+    defer stmt.deinit();
+
+    var param_idx: c_int = 1;
+    for (ctx.scope_params) |param| {
+        try stmt.bindText(param_idx, param);
+        param_idx += 1;
+    }
+    try stmt.bindInt64(param_idx, @intCast(page_size));
+    try stmt.bindInt64(param_idx + 1, @intCast(offset));
+
+    while (try stmt.step()) {
+        try rows.append(ctx.allocator, .{
+            .sym_id = stmt.columnInt64(0),
+            .symbol = try ctx.allocator.dupe(u8, stmt.columnText(1)),
+            .path = try ctx.allocator.dupe(u8, stmt.columnText(2)),
+            .def_doc_id = stmt.columnInt64(3),
+            .consumers = @intCast(stmt.columnInt64(4)),
+        });
+    }
+}
+
+fn acceptRow(ctx: *Ctx, row: Row, allocator: std.mem.Allocator) !?[]const u8 {
+    defer {
+        ctx.allocator.free(row.symbol);
+        ctx.allocator.free(row.path);
+    }
+    if (common.analyze_noise(row.path, row.symbol, ctx.include_tests)) return null;
+    if (common.stale_type_noise(row.path, row.symbol, row.consumers)) return null;
+    if (live.has_same_file_reference_usage(ctx.db, row.sym_id, row.def_doc_id)) return null;
+    if (ctx.live_idx.stale_type_live_noise(row.symbol, row.def_doc_id)) return null;
+    if (symbols.is_module_symbol(row.symbol)) return null;
+    return try std.fmt.allocPrint(allocator, "{s}  consumers={d}  ({s})", .{
+        common.short_name(row.symbol),
+        row.consumers,
+        row.path,
+    });
+}
+
 pub fn run(
     allocator: std.mem.Allocator,
     db: *sql.Db,
@@ -15,7 +75,7 @@ pub fn run(
     const scope_filter = try paths.path_filter_sql(allocator, db, scope, "def_d");
     defer allocator.free(scope_filter.clause);
 
-    const sql_str = try std.fmt.allocPrint(allocator,
+    const sql_base = try std.fmt.allocPrint(allocator,
         \\SELECT gs.id, gs.symbol, def_d.relative_path, def_d.id,
         \\       COUNT(DISTINCT CASE WHEN ref_d.id != def_d.id THEN ref_d.id END) AS consumers
         \\FROM global_symbols gs
@@ -29,50 +89,17 @@ pub fn run(
         \\GROUP BY gs.id
         \\HAVING consumers = 0
         \\ORDER BY consumers ASC, def_d.relative_path
-        \\LIMIT ?
     , .{ common.SYM_DEF_JOIN, scope_filter.clause });
-    defer allocator.free(sql_str);
+    defer allocator.free(sql_base);
 
-    var stmt = try db.prepare(sql_str);
-    defer stmt.deinit();
-
-    var param_idx: c_int = 1;
-    for (scope_filter.params) |param| {
-        try stmt.bindText(param_idx, param);
-        param_idx += 1;
-    }
-    try stmt.bindInt64(param_idx, @intCast(limit * 5));
-
-    var live_idx = try live.LiveIndex.init(allocator, db);
-    defer live_idx.deinit();
-
-    var lines: std.ArrayList([]const u8) = .empty;
-    errdefer {
-        for (lines.items) |line| allocator.free(line);
-        lines.deinit(allocator);
-    }
-
-    while (try stmt.step()) {
-        const sym_id = stmt.columnInt64(0);
-        const symbol = stmt.columnText(1);
-        const path = stmt.columnText(2);
-        const def_doc_id = stmt.columnInt64(3);
-        const consumers: usize = @intCast(stmt.columnInt64(4));
-
-        if (common.analyze_noise(path, symbol, include_tests)) continue;
-        if (common.stale_type_noise(path, symbol, consumers)) continue;
-        if (live.has_same_file_reference_usage(db, sym_id, def_doc_id)) continue;
-        if (live_idx.stale_type_live_noise(symbol, def_doc_id)) continue;
-        if (symbols.is_module_symbol(symbol)) continue;
-
-        const line = try std.fmt.allocPrint(allocator, "{s}  consumers={d}  ({s})", .{
-            common.short_name(symbol),
-            consumers,
-            path,
-        });
-        try lines.append(allocator, line);
-        if (lines.items.len >= limit) break;
-    }
-
-    return try lines.toOwnedSlice(allocator);
+    var ctx = Ctx{
+        .allocator = allocator,
+        .db = db,
+        .sql_base = sql_base,
+        .scope_params = scope_filter.params,
+        .live_idx = try live.LiveIndex.init(allocator, db),
+        .include_tests = include_tests,
+    };
+    defer ctx.live_idx.deinit();
+    return common.collectUntilLimit(allocator, limit, Row, &ctx, fetchPage, acceptRow);
 }
