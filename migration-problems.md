@@ -234,6 +234,55 @@
 - **Why it matters for the language experiment:** Iteration cost is a first-class AI-coding metric. Zig’s compile times punish the same TDD/port loop that stays snappy in the other ports.
 - **Mitigation:** Prefer `zig build` / `zig build test` (or narrower check targets) while editing; reserve ReleaseFast for final smoke tests.
 
+### 58. `zig build test-cross` IPC deadlock (`--listen=-` + stderr pipes)
+
+- **Symptom:** `zig build test-cross` hangs 10–20+ minutes with no progress; multiple concurrent runs make it worse.
+- **Blindside:** `addRunArtifact` on an `addTest` binary enables `test_runner_mode` on x86_64 → child gets `--listen=-` and talks to the build runner over IPC. Cross tests also spawn Python/Zig CLIs that can emit lots of stderr (Debug SafeAllocator leak dumps). Piped stderr fills → parent blocks → deadlock.
+- **Fix:** After `addRunArtifact(cross_tests)`: `run.stdio = .inherit`, `run.test_runner_mode = false`. Build cross CLI + tests at `ReleaseFast` (see #59).
+- **Time sink:** Several aborted background runs before root cause; direct `./.zig-cache/o/.../test` binary ran in ~2s once IPC was bypassed.
+
+### 59. `test-cross` rebuilds a full ReleaseFast CLI every edit loop
+
+- **Symptom:** Each `zig build test-cross` ~50s+ even for a one-line test change — far slower than `zig build test` (~5s).
+- **Blindside:** Cross step depends on `cross_install` (ReleaseFast `scip-cli` exe) plus ReleaseFast test binary. Not the same target as unit tests (Debug/default optimize). Agents treat `test-cross` as a quick gate and run it after every tweak.
+- **Lesson:** Use `zig build test` while editing; run `test-cross` only before push. #57 covers general ReleaseFast cost — this is the **parity gate specifically** coupling a second optimized binary to the test step.
+- **Time sink:** Repeated full cross builds during v2.8.0 parity iteration.
+
+### 60. Isolated cross-test `HOME` hides pip `--user` installs (`PYTHONUSERBASE`)
+
+- **Symptom:** Python `reindex` in cross tests fails (`ModuleNotFoundError: scip_cli`) even with `scip-cli` on PATH; or tests skip silently.
+- **Blindside:** Harness sets `HOME` to `tests/cross/*-home` for cache isolation. Python looks for user site-packages under `$HOME/.local`, not the real `~/.local` where `pip install --user scip-cli==2.8.0` lives.
+- **Cause:** `getenv("HOME")` for “real home” is wrong when #56 leak poisoned the runner — must resolve via `std.c.getpwuid(getuid())` first, then set `PYTHONUSERBASE={real_home}/.local` in child `environ_map` (Go harness does the same).
+- **Lesson:** Any subprocess parity test that overrides `HOME` needs an explicit `PYTHONUSERBASE` (or `PATH` to venv) — not automatic.
+- **Time sink:** ~1h chasing “broken scip-cli” before PYTHONUSERBASE + hard-fail replaced skip-on-error.
+
+### 61. No `pytest.skip` — `catch { return; }` made cross tests falsely green
+
+- **Symptom:** `All 6 tests passed` while Python reindex never ran; parity compared nothing useful.
+- **Blindside:** Zig test blocks treat bare `return` as pass. Pattern `resolvePythonCLI() catch { return; }` and `reindex() catch { return; }` mimics skip but **silently succeeds**. Python/Rust/Go cross harnesses fail loud.
+- **Fix:** `try resolvePythonCLI`, `try session.reindex`, `testing.expect(code == 0)` everywhere; pin reference CLI to `2.8.0` in stdout (not just `--version` exit 0).
+- **Time sink:** False confidence until hard-fail + version pin landed in v2.8.0 pass.
+
+### 62. Parity reference CLI: editable `scip-cli` on PATH vs PyPI `2.8.0`
+
+- **Symptom:** `which scip-cli` → `~/.local/bin/scip-cli` but `--version` fails or wrong version; cross tests flake.
+- **Blindside:** Dev machine often has `pip install -e ".[dev]"` from scip-cli checkout (broken mid-edit) shadowing PyPI. `resolvePythonCLI` only checked exit code until v2.8.0 pass.
+- **Fix:** Assert stdout contains `2.8.0`; README documents `pip install scip-cli==2.8.0` for `test-cross`.
+- **Lesson:** Cross-language parity needs a **pinned reference binary**, not “whatever is on PATH”.
+
+### 63. `build.zig` Run step: `stdio inherit` vs `expectExitCode`, `LazyPath.getPath`
+
+- **Symptom:** Configure panic: `illegal call to addCheck: conflicting helper method calls` or `no field getPath in LazyPath`.
+- **Blindside:** After fixing #58 with `stdio = .inherit`, calling `expectExitCode(0)` panics at **configure** time (not runtime). `LazyPath.getPath(b)` does not exist in 0.17 — wrong escape hatch for “run test exe without IPC”.
+- **Fix:** With `stdio = .inherit`, rely on non-zero exit failing the step; set `test_runner_mode = false` only. Do not mix inherit + expectExitCode.
+- **Time sink:** Stale `.zig-cache` configure binary masked edits until `rm -rf .zig-cache`.
+
+### 64. `std.process.run` in tests via `testing.io` (partial reversal of #3)
+
+- **Blindside:** #3/#41 steer agents to `c.system()` for all test subprocesses. For **short** checks (`binary --version`), `std.process.run(allocator, testing.io, .{ .argv = … })` works and avoids shell redirect path bugs.
+- **Still need `environ_map`:** Full CLI parity runs (reindex, analyze) must inject `HOME` / `PYTHONUSERBASE` / `SCIP_CLI_CACHE` — same as Go `exec.Command.Env`.
+- **Lesson:** 0.17 removed ambient `std.Io`, not subprocess support; tests get `testing.io`. Long-running harnesses may still prefer `c.system()` + absolute redirects (#25).
+
 
 ---
 
@@ -243,10 +292,11 @@
 |--------|----------------------|
 | 0.17 stdlib removed → C interop | ~40% |
 | Slow full ReleaseFast builds (AI loop latency) | ~10% |
-| `std.Io` / process API churn (then abandoned for `c.system` in indexing) | ~20% |
+| test-cross IPC / subprocess harness (#58–64) | ~8% |
+| `std.Io` / process API churn (then abandoned for `c.system` in indexing) | ~15% |
 | Ownership / defer / leaks | ~15% |
 | SQL string / bind / ESCAPE subtlety | ~10% |
-| String parsing / path basename with shell cwd | ~10% |
+| String parsing / path basename with shell cwd | ~7% |
 | Anonymous struct / type mismatches | ~5% |
 
 **Using 0.17.0-dev:** expect to read std source, not docs. Stable 0.14.x would have avoided much of §1–12; this project pinned 0.17 anyway.
