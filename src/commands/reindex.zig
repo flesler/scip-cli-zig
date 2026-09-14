@@ -137,15 +137,15 @@ pub fn main(allocator: std.mem.Allocator, args: []const []const u8) !void {
         }
     }
 
-    var result = try metadata.apply_metadata_updates(allocator, root, fresh, scope_update, exclude_update);
-    defer result.deinit(allocator);
-
     const cache_dir = try cache.get_cache_dir(allocator, root);
     defer allocator.free(cache_dir);
 
     try cache.mkdir_p(allocator, cache_dir);
 
     _ = try cache.index_build_lock(allocator, cache_dir);
+
+    var result = try metadata.apply_metadata_updates(allocator, root, fresh, scope_update, exclude_update);
+    defer result.deinit(allocator);
 
     try cache.cleanup_in_progress_index(allocator, cache_dir);
 
