@@ -153,4 +153,24 @@ pub fn build(b: *std.Build) void {
 
     const cross_test_step = b.step("test-cross", "Run cross-comparison tests (requires Python scip-cli)");
     cross_test_step.dependOn(&run_cross_tests.step);
+
+    const bench_mod = b.createModule(.{
+        .root_source_file = b.path("src/bench_runner.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+    });
+    bench_mod.addCSourceFile(.{
+        .file = b.path("third_party/sqlite3.c"),
+        .flags = &.{ "-DSQLITE_THREADSAFE=1", "-DSQLITE_DQS=0" },
+    });
+    bench_mod.link_libc = true;
+    bench_mod.addImport("c", c_module);
+
+    const bench_exe = b.addExecutable(.{
+        .name = "bench-runner",
+        .root_module = bench_mod,
+    });
+    const run_bench = b.addRunArtifact(bench_exe);
+    const bench_step = b.step("bench", "Run SQL/analyze benchmarks (not part of default test)");
+    bench_step.dependOn(&run_bench.step);
 }

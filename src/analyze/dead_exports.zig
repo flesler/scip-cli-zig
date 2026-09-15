@@ -33,15 +33,15 @@ pub fn run(
     , .{ common.SYM_DEF_JOIN, scope_filter.clause });
     defer allocator.free(sql_base);
 
-    var live_idx = try live.LiveIndex.init(allocator, db);
-    defer live_idx.deinit();
+    var live_ref = try live.live_for(allocator, db);
+    defer live_ref.deinit();
 
     return try dead_rows.collect_dead_export_rows(
         allocator,
         db,
         sql_base,
         scope_filter.params,
-        &live_idx,
+        live_ref.index,
         include_tests,
         limit,
     );

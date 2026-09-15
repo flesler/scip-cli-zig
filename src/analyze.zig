@@ -8,6 +8,7 @@ const symbol_checks = @import("analyze/symbol.zig");
 const sections = @import("analyze/sections.zig");
 const targets = @import("analyze/targets.zig");
 const common = @import("analyze/common.zig");
+const live = @import("analyze/live.zig");
 
 pub fn print_sections(io: std.Io, rendered: []const sections.RenderedSection) void {
     for (rendered) |sec| {
@@ -66,6 +67,7 @@ pub fn run_project(
     scope: ?[]const u8,
     priority_arg: ?[]const u8,
     check_args: ?[]const []const u8,
+    per_check_limit: ?usize,
 ) !void {
     const priorities = try sections.parse_priorities(allocator, priority_arg);
     defer if (priorities) |p| allocator.free(p);
@@ -78,7 +80,7 @@ pub fn run_project(
     };
 
     var budget = sections.RowBudget.init(limit);
-    const rendered = try project.run_all(allocator, db, limit, include_tests, scope, priorities, &budget, check_keys);
+    const rendered = try project.run_all(allocator, db, limit, include_tests, scope, priorities, &budget, check_keys, per_check_limit);
     defer sections.free_sections(allocator, rendered);
     print_sections(io, rendered);
 }
@@ -94,6 +96,7 @@ pub fn run_for_target(
     target: []const u8,
     path_scope: ?[]const u8,
     check_args: ?[]const []const u8,
+    per_check_limit: ?usize,
 ) !void {
     const resolved = targets.resolve_analyze_target(allocator, db, target, project_root, path_scope) catch |err| switch (err) {
         error.AmbiguousFile => {
@@ -132,7 +135,7 @@ pub fn run_for_target(
     switch (resolved.kind) {
         .dir => {
             const scope = resolved.scope.?;
-            const proj = try project.run_all(allocator, db, limit, include_tests, scope, priorities, &budget, check_keys);
+            const proj = try project.run_all(allocator, db, limit, include_tests, scope, priorities, &budget, check_keys, per_check_limit);
             try append_owned_sections(allocator, &combined, proj);
 
             const all_files = try targets.list_dir_files(allocator, db, scope, include_tests);
@@ -164,17 +167,17 @@ pub fn run_for_target(
 
             for (files) |path| {
                 if (budget.exhausted()) break;
-                const file_secs = try file_checks.run_all_sections_only(allocator, db, path, limit, priorities, &budget, check_keys);
+                const file_secs = try file_checks.run_all_sections_only(allocator, db, path, limit, priorities, &budget, check_keys, per_check_limit);
                 try append_owned_sections(allocator, &combined, file_secs);
             }
         },
         .file => {
             const scope = resolved.scope.?;
             const file_include = if (common.is_test_path(scope)) true else include_tests;
-            const proj = try project.run_all(allocator, db, limit, file_include, scope, priorities, &budget, check_keys);
+            const proj = try project.run_all(allocator, db, limit, file_include, scope, priorities, &budget, check_keys, per_check_limit);
             try append_owned_sections(allocator, &combined, proj);
             if (!budget.exhausted()) {
-                const file_secs = try file_checks.run_all(allocator, db, scope, limit, priorities, &budget, check_keys);
+                const file_secs = try file_checks.run_all(allocator, db, scope, limit, priorities, &budget, check_keys, per_check_limit);
                 try append_owned_sections(allocator, &combined, file_secs);
             }
         },
@@ -184,7 +187,7 @@ pub fn run_for_target(
                 allocator.free(sym.symbol);
                 allocator.free(sym.display_name);
             }
-            const rendered = try symbol_checks.run_all(allocator, db, sym.id, limit, priorities, &budget, check_keys);
+            const rendered = try symbol_checks.run_all(allocator, db, sym.id, limit, priorities, &budget, check_keys, per_check_limit);
             try append_owned_sections(allocator, &combined, rendered);
         },
     }
@@ -205,10 +208,14 @@ pub fn run_all(
     target: ?[]const u8,
     path_scope: ?[]const u8,
     check_args: ?[]const []const u8,
+    per_check_limit: ?usize,
 ) !void {
+    try live.bind_live(allocator, db);
+    defer live.reset_live(allocator);
+
     if (target) |t| {
-        try run_for_target(allocator, io, db, project_root, limit, include_tests, priority_arg, t, path_scope, check_args);
+        try run_for_target(allocator, io, db, project_root, limit, include_tests, priority_arg, t, path_scope, check_args, per_check_limit);
         return;
     }
-    try run_project(allocator, io, db, limit, include_tests, null, priority_arg, check_args);
+    try run_project(allocator, io, db, limit, include_tests, null, priority_arg, check_args, per_check_limit);
 }

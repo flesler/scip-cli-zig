@@ -28,6 +28,7 @@ pub fn run_all(
     priorities: ?[]const sections.Priority,
     budget: *sections.RowBudget,
     check_keys: ?[]const []const u8,
+    per_check_limit: ?usize,
 ) ![]sections.RenderedSection {
     const suffix = try scope_suffix(allocator, scope);
     defer allocator.free(suffix);
@@ -66,5 +67,5 @@ pub fn run_all(
         .{ .key = "hotspots", .priority = .low, .title = title_hot, .run = hotspots.run },
     };
 
-    return try sections.run_checks(allocator, &checks, db, limit, priorities, include_tests, scope, budget, check_keys);
+    return try sections.run_checks(allocator, &checks, db, limit, priorities, include_tests, scope, budget, check_keys, per_check_limit);
 }

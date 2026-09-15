@@ -1,6 +1,6 @@
 const std = @import("std");
 const sql = @import("../sql.zig");
-const common = @import("common.zig");
+const live = @import("live.zig");
 
 pub const Priority = enum {
     high,
@@ -69,18 +69,26 @@ pub const RowBudget = struct {
     }
 };
 
+pub const TRUNCATION_LINE = "… truncated (raise --limit or --per-check-limit)";
+
+const RG_STEM = "Verify each row: rg -F STEM  (STEM = basename of the (...) path, no extension; ignore hits in that same file)";
+
 const FALSE_POSITIVE_PREFACES = std.StaticStringMap([]const u8).initComptime(.{
-    .{ "dead_exports", "SCIP may miss dynamic loading (loadFiles, GraphQL), default-export object members, and some export const arrows — verify with rdeps/rg before deleting." },
-    .{ "dead_files", "Empty rdeps in the index. SCIP often records export const / arrow files as module-only, so named imports (routes, barrels) may not count; same for dynamic require. Confirm with rg." },
-    .{ "unreferenced", "No mentions in the index — may still run via dynamic import, side-effect registration, or a call SCIP did not record." },
-    .{ "same_file_only", "Referenced only in the defining file — often handlers or private helpers, or an external call SCIP missed; not necessarily a dead export." },
-    .{ "stale_types", "No cross-file refs in the index — may still be used in-file, as a type-only import SCIP dropped, or as a structural shape." },
-    .{ "cycles", "Remaining cycles may be barrel re-exports; confirm before refactoring." },
-    .{ "dead_in_file", "SCIP may miss dynamic loading, default-export indirection, and some export const arrows — verify with rdeps/rg before deleting." },
-    .{ "unreferenced_in_file", "No mentions in the index — may still be used in-file via handlers or dynamic registration." },
-    .{ "unused_imports", "Import may still be a type-only use or a name SCIP did not bind — confirm before removing." },
-    .{ "test_only", "Index may miss same-file production calls, so this can look test-only when it is not." },
+    .{ "dead_exports", "Warn: SCIP misses require()/default exports; empty rdeps is not unused. " ++ RG_STEM },
+    .{ "dead_files", "Warn: SCIP often has no import edge (named import, barrel, require). " ++ RG_STEM },
+    .{ "unreferenced", "Warn: no index mentions — may still be called dynamically. " ++ RG_STEM },
+    .{ "same_file_only", "Warn: in-file only in SCIP — callers may be unindexed. " ++ RG_STEM },
+    .{ "stale_types", "Warn: type-only imports are often dropped by SCIP. " ++ RG_STEM },
+    .{ "cycles", "Warn: remaining cycles may be barrel re-exports. Confirm the listed files before refactoring." },
+    .{ "dead_in_file", "Warn: SCIP may miss dynamic loading and export const arrows. " ++ RG_STEM },
+    .{ "unreferenced_in_file", "Warn: no index mentions — may still be registered dynamically. " ++ RG_STEM },
+    .{ "unused_imports", "Warn: may still be a type-only use SCIP did not bind. " ++ RG_STEM },
+    .{ "test_only", "Warn: index may miss production calls, so this can look test-only. " ++ RG_STEM },
 });
+
+const REDUNDANT_IF_COVERED = [_]struct { redundant: []const u8, covers: []const []const u8 }{
+    .{ .redundant = "unreferenced", .covers = &.{ "dead_exports", "dead_in_file" } },
+};
 
 const CHECK_KEYS = [_][]const u8{
     "affected",
@@ -120,6 +128,30 @@ fn priority_order(p: Priority) u8 {
         .medium => 1,
         .low => 2,
     };
+}
+
+pub fn check_row_cap(remaining: usize, per_check_limit: ?usize) usize {
+    if (per_check_limit) |pcl| {
+        return @min(remaining, pcl);
+    }
+    return remaining;
+}
+
+fn should_skip_redundant(selected: []const Check, redundant: []const u8, covers: []const []const u8) bool {
+    var has_redundant = false;
+    var has_cover = false;
+    for (selected) |check| {
+        if (std.mem.eql(u8, check.key, redundant)) {
+            has_redundant = true;
+        }
+        for (covers) |cover| {
+            if (std.mem.eql(u8, check.key, cover)) {
+                has_cover = true;
+                break;
+            }
+        }
+    }
+    return has_redundant and has_cover;
 }
 
 pub fn parse_checks(allocator: std.mem.Allocator, values: ?[]const []const u8, unknown_part: *?[]const u8) !?[]const []const u8 {
@@ -225,6 +257,7 @@ pub fn run_checks(
     scope: ?[]const u8,
     budget: *RowBudget,
     check_keys: ?[]const []const u8,
+    per_check_limit: ?usize,
 ) ![]RenderedSection {
     var selected: std.ArrayList(Check) = .empty;
     defer selected.deinit(allocator);
@@ -244,6 +277,21 @@ pub fn run_checks(
         }
     }.lessThan);
 
+    var filtered: std.ArrayList(Check) = .empty;
+    defer filtered.deinit(allocator);
+    for (selected.items) |check| {
+        var skip = false;
+        for (REDUNDANT_IF_COVERED) |rule| {
+            if (std.mem.eql(u8, check.key, rule.redundant) and should_skip_redundant(selected.items, rule.redundant, rule.covers)) {
+                skip = true;
+                break;
+            }
+        }
+        if (!skip) {
+            try filtered.append(allocator, check);
+        }
+    }
+
     var sections: std.ArrayList(RenderedSection) = .empty;
     errdefer {
         for (sections.items) |sec| {
@@ -254,39 +302,69 @@ pub fn run_checks(
         sections.deinit(allocator);
     }
 
-    for (selected.items) |check| {
-        if (budget.exhausted()) break;
+    var remaining_after: usize = 0;
+    try live.bind_live(allocator, db);
+    defer live.reset_live(allocator);
 
-        var lines = try check.run(allocator, db, budget.remaining, include_tests, scope);
+    var index: usize = 0;
+    while (index < filtered.items.len) {
+        const check = filtered.items[index];
+        if (budget.exhausted()) {
+            remaining_after = filtered.items.len - index;
+            break;
+        }
+
+        const cap = check_row_cap(budget.remaining, per_check_limit);
+        var lines = try check.run(allocator, db, cap + 1, include_tests, scope);
         errdefer {
             for (lines) |line| allocator.free(line);
             allocator.free(lines);
         }
 
         var lines_copy: []const []const u8 = lines;
+        const preface = preface_for(check);
 
         if (lines.len == 0 or (lines.len == 1 and std.mem.eql(u8, lines[0], "(none)"))) {
             for (lines) |line| allocator.free(line);
             allocator.free(lines);
             lines_copy = try empty_lines(allocator);
-        } else if (lines.len > budget.remaining) {
-            for (lines[budget.remaining..]) |line| allocator.free(line);
-            lines_copy = try allocator.realloc(lines, budget.remaining);
-            budget.remaining = 0;
         } else {
-            budget.remaining -= lines.len;
+            const truncated = lines.len > cap;
+            if (truncated) {
+                for (lines[cap..]) |line| allocator.free(line);
+                lines_copy = try allocator.realloc(lines, cap);
+            }
+            budget.remaining -= lines_copy.len;
+
+            if (truncated) {
+                const with_trunc = try allocator.alloc([]const u8, lines_copy.len + 1);
+                @memcpy(with_trunc[0..lines_copy.len], lines_copy);
+                with_trunc[lines_copy.len] = try allocator.dupe(u8, TRUNCATION_LINE);
+                allocator.free(lines_copy);
+                lines_copy = with_trunc;
+            }
         }
 
         const title = try check.labeled_title(allocator);
-        const preface = if (lines_copy.len > 0 and !std.mem.eql(u8, lines_copy[0], "(none)"))
-            preface_for(check)
-        else
-            null;
-
         try sections.append(allocator, .{
             .title = title,
             .lines = lines_copy,
             .preface = preface,
+        });
+        index += 1;
+    }
+
+    if (remaining_after > 0 and budget.exhausted()) {
+        const note_title = try allocator.dupe(u8, "[note] Output truncated");
+        errdefer allocator.free(note_title);
+        const note_line = try allocator.dupe(u8, "global --limit reached; later checks skipped (raise --limit)");
+        errdefer allocator.free(note_line);
+        const note_lines = try allocator.alloc([]const u8, 1);
+        note_lines[0] = note_line;
+        try sections.append(allocator, .{
+            .title = note_title,
+            .lines = note_lines,
+            .preface = null,
         });
     }
 

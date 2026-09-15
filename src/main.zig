@@ -92,3 +92,7 @@ fn print_help() void {
         \\
     , .{});
 }
+
+test {
+    _ = @import("analyze_tests.zig");
+}

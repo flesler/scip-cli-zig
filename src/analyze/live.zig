@@ -47,15 +47,18 @@ pub const LiveIndex = struct {
         }
 
         const alias_sql =
-            \\SELECT DISTINCT gs.symbol
+            \\SELECT gs.id, gs.symbol
             \\FROM global_symbols gs
-            \\WHERE gs.symbol LIKE '%0:' AND gs.symbol NOT LIKE '%().%'
+            \\WHERE gs.symbol LIKE '%0:' AND gs.symbol NOT LIKE '%().'
         ;
         var stmt2 = try db.prepare(alias_sql);
         defer stmt2.deinit();
         while (try stmt2.step()) {
-            const sym = stmt2.columnText(0);
-            if (export_alias_base(sym)) |base| {
+            const sym_id = stmt2.columnInt64(0);
+            const sym = stmt2.columnText(1);
+            const base = export_alias_base(sym) orelse continue;
+            const def_doc = def_doc_id_from_symbol(db, sym) orelse continue;
+            if (has_external_mention(db, sym_id, def_doc)) {
                 try self.live_alias_bases.put(base, {});
             }
         }
@@ -80,8 +83,13 @@ pub const LiveIndex = struct {
     }
 
     fn possibly_live_label(self: *const LiveIndex, symbol: []const u8, def_doc_id: i64) ?[]const u8 {
-        if (export_alias_base(symbol)) |base| {
-            if (self.live_alias_bases.contains(base)) return "export_alias";
+        if (symbols.is_module_symbol(symbol)) {
+            if (!self.live_module_docs.contains(def_doc_id)) return null;
+            return "module_import";
+        }
+        const base = export_value_base(symbol);
+        if (base != null and self.live_alias_bases.contains(base.?)) {
+            return "export_alias";
         }
         if (self.live_module_docs.contains(def_doc_id)) {
             return "default_export";
@@ -89,6 +97,69 @@ pub const LiveIndex = struct {
         return null;
     }
 };
+
+pub const LiveRef = struct {
+    index: *LiveIndex,
+    owned: bool,
+    allocator: std.mem.Allocator,
+
+    pub fn deinit(self: LiveRef) void {
+        if (self.owned) {
+            self.index.deinit();
+            self.allocator.destroy(self.index);
+        }
+    }
+};
+
+var binding: ?struct {
+    db: *sql.Db,
+    index: LiveIndex,
+    depth: usize,
+} = null;
+
+pub fn bind_live(allocator: std.mem.Allocator, db: *sql.Db) !void {
+    if (binding) |*b| {
+        if (b.db == db) {
+            b.depth += 1;
+            return;
+        }
+    }
+    binding = .{
+        .db = db,
+        .index = try LiveIndex.init(allocator, db),
+        .depth = 1,
+    };
+}
+
+pub fn reset_live(allocator: std.mem.Allocator) void {
+    if (binding) |*b| {
+        b.depth -= 1;
+        if (b.depth == 0) {
+            b.index.deinit();
+            binding = null;
+        }
+    }
+    _ = allocator;
+}
+
+pub fn force_reset_binding(allocator: std.mem.Allocator) void {
+    if (binding) |*b| {
+        b.index.deinit();
+        binding = null;
+    }
+    _ = allocator;
+}
+
+pub fn live_for(allocator: std.mem.Allocator, db: *sql.Db) !LiveRef {
+    if (binding) |*b| {
+        if (b.db == db) {
+            return LiveRef{ .index = &b.index, .owned = false, .allocator = allocator };
+        }
+    }
+    const owned = try allocator.create(LiveIndex);
+    owned.* = try LiveIndex.init(allocator, db);
+    return LiveRef{ .index = owned, .owned = true, .allocator = allocator };
+}
 
 pub fn export_alias_base(symbol: []const u8) ?[]const u8 {
     const tail = blk: {
@@ -115,6 +186,44 @@ pub fn export_value_base(symbol: []const u8) ?[]const u8 {
         if (leaf.len > 0) return leaf;
     }
     return null;
+}
+
+fn def_doc_id_from_symbol(db: *sql.Db, symbol: []const u8) ?i64 {
+    const tick_start = std.mem.indexOf(u8, symbol, "`") orelse return null;
+    const tick_end = std.mem.indexOfScalar(u8, symbol[tick_start + 1 ..], '`') orelse return null;
+    const filename = symbol[tick_start + 1 .. tick_start + 1 + tick_end];
+
+    const sql_str =
+        \\SELECT id FROM documents
+        \\WHERE relative_path GLOB ? OR relative_path = ?
+        \\LIMIT 1
+    ;
+    var stmt = db.prepare(sql_str) catch return null;
+    defer stmt.deinit();
+
+    var pattern_buf: [512]u8 = undefined;
+    const pattern = std.fmt.bufPrint(&pattern_buf, "*/{s}", .{filename}) catch return null;
+
+    stmt.bindText(1, pattern) catch return null;
+    stmt.bindText(2, filename) catch return null;
+    if (stmt.step() catch false) {
+        return stmt.columnInt64(0);
+    }
+    return null;
+}
+
+fn has_external_mention(db: *sql.Db, symbol_id: i64, def_doc_id: i64) bool {
+    const sql_str =
+        \\SELECT 1 FROM mentions m
+        \\JOIN chunks c ON m.chunk_id = c.id
+        \\WHERE m.symbol_id = ? AND m.role != 1 AND c.document_id != ?
+        \\LIMIT 1
+    ;
+    var stmt = db.prepare(sql_str) catch return false;
+    defer stmt.deinit();
+    stmt.bindInt64(1, symbol_id) catch return false;
+    stmt.bindInt64(2, def_doc_id) catch return false;
+    return stmt.step() catch false;
 }
 
 pub fn has_same_file_reference_usage(db: *sql.Db, symbol_id: i64, def_doc_id: i64) bool {
@@ -168,8 +277,8 @@ pub fn is_low_signal_dead_file(db: *sql.Db, document_id: i64) bool {
     return saw_row;
 }
 
-pub fn file_has_scip_importers(allocator: std.mem.Allocator, db: *sql.Db, relative_path: []const u8, live: *const LiveIndex, def_doc_id: i64) !bool {
-    if (live.live_module_docs.contains(def_doc_id)) return true;
+pub fn file_has_scip_importers(allocator: std.mem.Allocator, db: *sql.Db, relative_path: []const u8, live_idx: *const LiveIndex, def_doc_id: i64) !bool {
+    if (live_idx.live_module_docs.contains(def_doc_id)) return true;
     const syms = try queries.get_file_symbols(allocator, db, relative_path, null);
     defer {
         for (syms) |s| {

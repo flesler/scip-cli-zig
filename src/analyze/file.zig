@@ -21,7 +21,7 @@ const DeadInFileCtx = struct {
     allocator: std.mem.Allocator,
     db: *sql.Db,
     relative_path: []const u8,
-    live_idx: live.LiveIndex,
+    live_idx: *const live.LiveIndex,
 };
 
 fn fetchDeadInFilePage(ctx: *DeadInFileCtx, page_size: usize, offset: usize, rows: *std.ArrayList(DeadInFileRow)) !void {
@@ -75,13 +75,14 @@ fn acceptDeadInFileRow(ctx: *DeadInFileCtx, row: DeadInFileRow, allocator: std.m
 fn dead_in_file(allocator: std.mem.Allocator, db: *sql.Db, limit: usize, _: bool, scope: ?[]const u8) ![]const []const u8 {
     const relative_path = file_path(scope) orelse return sections.empty_lines(allocator);
 
+    var live_ref = try live.live_for(allocator, db);
+    defer live_ref.deinit();
     var ctx = DeadInFileCtx{
         .allocator = allocator,
         .db = db,
         .relative_path = relative_path,
-        .live_idx = try live.LiveIndex.init(allocator, db),
+        .live_idx = live_ref.index,
     };
-    defer ctx.live_idx.deinit();
 
     const lines = try common.collectUntilLimit(allocator, limit, DeadInFileRow, &ctx, fetchDeadInFilePage, acceptDeadInFileRow);
     if (lines.len == 0) {
@@ -102,7 +103,7 @@ const UnrefInFileCtx = struct {
     allocator: std.mem.Allocator,
     db: *sql.Db,
     relative_path: []const u8,
-    live_idx: live.LiveIndex,
+    live_idx: *const live.LiveIndex,
 };
 
 fn fetchUnrefInFilePage(ctx: *UnrefInFileCtx, page_size: usize, offset: usize, rows: *std.ArrayList(UnrefInFileRow)) !void {
@@ -155,13 +156,14 @@ fn acceptUnrefInFileRow(ctx: *UnrefInFileCtx, row: UnrefInFileRow, allocator: st
 fn unreferenced_in_file(allocator: std.mem.Allocator, db: *sql.Db, limit: usize, _: bool, scope: ?[]const u8) ![]const []const u8 {
     const relative_path = file_path(scope) orelse return sections.empty_lines(allocator);
 
+    var live_ref = try live.live_for(allocator, db);
+    defer live_ref.deinit();
     var ctx = UnrefInFileCtx{
         .allocator = allocator,
         .db = db,
         .relative_path = relative_path,
-        .live_idx = try live.LiveIndex.init(allocator, db),
+        .live_idx = live_ref.index,
     };
-    defer ctx.live_idx.deinit();
 
     const lines = try common.collectUntilLimit(allocator, limit, UnrefInFileRow, &ctx, fetchUnrefInFilePage, acceptUnrefInFileRow);
     if (lines.len == 0) {
@@ -225,7 +227,7 @@ const SameFileInFileCtx = struct {
     allocator: std.mem.Allocator,
     db: *sql.Db,
     relative_path: []const u8,
-    live_idx: live.LiveIndex,
+    live_idx: *const live.LiveIndex,
 };
 
 fn fetchSameFileInFilePage(ctx: *SameFileInFileCtx, page_size: usize, offset: usize, rows: *std.ArrayList(SameFileInFileRow)) !void {
@@ -269,7 +271,7 @@ fn acceptSameFileInFileRow(ctx: *SameFileInFileCtx, row: SameFileInFileRow, allo
     defer ctx.allocator.free(row.symbol);
     if (common.analyze_noise(ctx.relative_path, row.symbol, true)) return null;
     if (ctx.live_idx.same_file_export_noise(row.symbol, row.def_doc_id)) return null;
-    if (!try live.file_has_scip_importers(ctx.allocator, ctx.db, ctx.relative_path, &ctx.live_idx, row.def_doc_id)) return null;
+    if (!try live.file_has_scip_importers(ctx.allocator, ctx.db, ctx.relative_path, ctx.live_idx, row.def_doc_id)) return null;
     return try std.fmt.allocPrint(allocator, "{s}  {d}:{d}", .{
         common.short_name(row.symbol),
         row.start + 1,
@@ -280,13 +282,14 @@ fn acceptSameFileInFileRow(ctx: *SameFileInFileCtx, row: SameFileInFileRow, allo
 fn same_file_only_in_file(allocator: std.mem.Allocator, db: *sql.Db, limit: usize, _: bool, scope: ?[]const u8) ![]const []const u8 {
     const relative_path = file_path(scope) orelse return sections.empty_lines(allocator);
 
+    var live_ref = try live.live_for(allocator, db);
+    defer live_ref.deinit();
     var ctx = SameFileInFileCtx{
         .allocator = allocator,
         .db = db,
         .relative_path = relative_path,
-        .live_idx = try live.LiveIndex.init(allocator, db),
+        .live_idx = live_ref.index,
     };
-    defer ctx.live_idx.deinit();
 
     const lines = try common.collectUntilLimit(allocator, limit, SameFileInFileRow, &ctx, fetchSameFileInFilePage, acceptSameFileInFileRow);
     if (lines.len == 0) {
@@ -539,6 +542,7 @@ fn run_file_checks(
     budget: *sections.RowBudget,
     include_top_symbols: bool,
     check_keys: ?[]const []const u8,
+    per_check_limit: ?usize,
 ) ![]sections.RenderedSection {
     const title = try std.fmt.allocPrint(allocator, "({s})", .{relative_path});
     defer allocator.free(title);
@@ -565,13 +569,7 @@ fn run_file_checks(
     var checks: std.ArrayList(sections.Check) = .empty;
     defer checks.deinit(allocator);
     try checks.appendSlice(allocator, &.{
-        .{
-            .key = "unreferenced",
-            .priority = .high,
-            .title = t_unref,
-            .run = unreferenced_in_file,
-            .false_positive_preface = "No mentions in the index — may still be used in-file via handlers or dynamic registration.",
-        },
+        .{ .key = "unreferenced", .priority = .high, .title = t_unref, .run = unreferenced_in_file },
         .{ .key = "dead_in_file", .priority = .high, .title = t_dead, .run = dead_in_file },
         .{ .key = "unused_imports", .priority = .high, .title = t_imports, .run = unused_imports },
         .{ .key = "same_file_only", .priority = .medium, .title = t_same, .run = same_file_only_in_file },
@@ -584,7 +582,7 @@ fn run_file_checks(
         try checks.append(allocator, .{ .key = "top_symbols", .priority = .low, .title = t_top, .run = top_symbol_pressure });
     }
 
-    return try sections.run_checks(allocator, checks.items, db, limit, priorities, true, relative_path, budget, check_keys);
+    return try sections.run_checks(allocator, checks.items, db, limit, priorities, true, relative_path, budget, check_keys, per_check_limit);
 }
 
 pub fn run_all(
@@ -595,8 +593,9 @@ pub fn run_all(
     priorities: ?[]const sections.Priority,
     budget: *sections.RowBudget,
     check_keys: ?[]const []const u8,
+    per_check_limit: ?usize,
 ) ![]sections.RenderedSection {
-    return run_file_checks(allocator, db, relative_path, limit, priorities, budget, true, check_keys);
+    return run_file_checks(allocator, db, relative_path, limit, priorities, budget, true, check_keys, per_check_limit);
 }
 
 pub fn run_all_sections_only(
@@ -607,6 +606,7 @@ pub fn run_all_sections_only(
     priorities: ?[]const sections.Priority,
     budget: *sections.RowBudget,
     check_keys: ?[]const []const u8,
+    per_check_limit: ?usize,
 ) ![]sections.RenderedSection {
-    return run_file_checks(allocator, db, relative_path, limit, priorities, budget, false, check_keys);
+    return run_file_checks(allocator, db, relative_path, limit, priorities, budget, false, check_keys, per_check_limit);
 }

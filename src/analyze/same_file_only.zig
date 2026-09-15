@@ -16,7 +16,7 @@ const Ctx = struct {
     db: *sql.Db,
     sql_base: []const u8,
     scope_params: []const []const u8,
-    live_idx: live.LiveIndex,
+    live_idx: *const live.LiveIndex,
     include_tests: bool,
 };
 
@@ -52,7 +52,7 @@ fn acceptRow(ctx: *Ctx, row: Row, allocator: std.mem.Allocator) !?[]const u8 {
     }
     if (common.analyze_noise(row.path, row.symbol, ctx.include_tests)) return null;
     if (ctx.live_idx.same_file_export_noise(row.symbol, row.def_doc_id)) return null;
-    if (!try live.file_has_scip_importers(ctx.allocator, ctx.db, row.path, &ctx.live_idx, row.def_doc_id)) return null;
+    if (!try live.file_has_scip_importers(ctx.allocator, ctx.db, row.path, ctx.live_idx, row.def_doc_id)) return null;
     return try std.fmt.allocPrint(allocator, "{s}  loc={d}  ({s})", .{
         common.short_name(row.symbol),
         row.loc,
@@ -90,14 +90,15 @@ pub fn run(
     , .{ common.SYM_DEF_JOIN, scope_filter.clause });
     defer allocator.free(sql_base);
 
+    var live_ref = try live.live_for(allocator, db);
+    defer live_ref.deinit();
     var ctx = Ctx{
         .allocator = allocator,
         .db = db,
         .sql_base = sql_base,
         .scope_params = scope_filter.params,
-        .live_idx = try live.LiveIndex.init(allocator, db),
+        .live_idx = live_ref.index,
         .include_tests = include_tests,
     };
-    defer ctx.live_idx.deinit();
     return common.collectUntilLimit(allocator, limit, Row, &ctx, fetchPage, acceptRow);
 }

@@ -57,9 +57,17 @@ fn tarjan_sccs(allocator: std.mem.Allocator, graph: *const std.StringHashMap(std
     var on_stack = std.StringHashMap(void).init(allocator);
     defer on_stack.deinit();
     var indices = std.StringHashMap(usize).init(allocator);
-    defer indices.deinit();
+    defer {
+        var idx_it = indices.iterator();
+        while (idx_it.next()) |entry| allocator.free(entry.key_ptr.*);
+        indices.deinit();
+    }
     var lowlink = std.StringHashMap(usize).init(allocator);
-    defer lowlink.deinit();
+    defer {
+        var low_it = lowlink.iterator();
+        while (low_it.next()) |entry| allocator.free(entry.key_ptr.*);
+        lowlink.deinit();
+    }
     var sccs: std.ArrayList([]const []const u8) = .empty;
     errdefer {
         for (sccs.items) |comp| allocator.free(comp);
@@ -377,6 +385,9 @@ test "find_longer_cycles two node skipped" {
         .{ .from_file = "b.ts", .to_file = "a.ts" },
     };
     const lines = try find_longer_cycles(allocator, &edges, 8, 10);
-    defer allocator.free(lines);
+    defer {
+        for (lines) |line| allocator.free(line);
+        allocator.free(lines);
+    }
     try std.testing.expect(lines.len == 0);
 }

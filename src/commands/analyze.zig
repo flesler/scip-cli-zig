@@ -8,6 +8,7 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
     defer sess.deinit(allocator);
 
     var limit: usize = 20;
+    var per_check_limit: ?usize = null;
     var include_tests = false;
     var priority: ?[]const u8 = null;
     var target: ?[]const u8 = null;
@@ -30,6 +31,21 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
                 std.debug.print("Error: --limit must be a positive integer\n", .{});
                 std.process.exit(1);
             };
+        } else if (std.mem.eql(u8, arg, "--per-check-limit")) {
+            i += 1;
+            if (i >= args.len) {
+                std.debug.print("Error: --per-check-limit requires a value\n", .{});
+                std.process.exit(1);
+            }
+            const parsed = std.fmt.parseInt(usize, args[i], 10) catch {
+                std.debug.print("Error: --per-check-limit must be a positive integer\n", .{});
+                std.process.exit(1);
+            };
+            if (parsed == 0) {
+                std.debug.print("Error: --per-check-limit must be a positive integer\n", .{});
+                std.process.exit(1);
+            }
+            per_check_limit = parsed;
         } else if (std.mem.eql(u8, arg, "--include-tests")) {
             include_tests = true;
         } else if (std.mem.eql(u8, arg, "--priority")) {
@@ -77,5 +93,5 @@ pub fn main(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8) 
         allocator.free(keys);
     };
 
-    try analyze.run_all(allocator, io, sess.db, sess.project_root, limit, include_tests, priority, target, null, check_keys);
+    try analyze.run_all(allocator, io, sess.db, sess.project_root, limit, include_tests, priority, target, null, check_keys, per_check_limit);
 }
